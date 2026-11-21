@@ -86,7 +86,7 @@ func TestGateways_Authenticate(t *testing.T) {
 	if _, err := s.Block(ctx, g.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Authenticate(ctx, key); !errors.Is(err, ErrGatewayBlocked) {
+	if _, err := s.Authenticate(ctx, key); !errors.Is(err, domain.ErrGatewayBlocked) {
 		t.Errorf("blocked gateway: error = %v, want ErrGatewayBlocked", err)
 	}
 	if _, err := s.Unblock(ctx, g.ID); err != nil {

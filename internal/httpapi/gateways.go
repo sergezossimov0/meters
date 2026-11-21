@@ -14,9 +14,10 @@ import (
 	"github.com/sergezossimov0/meters/internal/httpapi/middleware"
 )
 
-// GatewayService is what the admin gateway handlers need; *service.Gateways
-// implements it.
+// GatewayService is what the admin gateway handlers and the /gateway/v1
+// authentication need; *service.Gateways implements it.
 type GatewayService interface {
+	middleware.GatewayAuthenticator
 	Create(ctx context.Context, name string) (domain.Gateway, string, error)
 	List(ctx context.Context) ([]domain.Gateway, error)
 	Block(ctx context.Context, id int64) (domain.Gateway, error)

@@ -5,16 +5,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/sergezossimov0/meters/internal/domain"
 	"github.com/sergezossimov0/meters/internal/storage"
 )
-
-// ErrGatewayBlocked: the key is valid but the admin blocked the gateway (403).
-var ErrGatewayBlocked = errors.New("gateway is blocked")
 
 // Gateway API keys: "gwk_" and 32 random bytes in unpadded base64url.
 const (
@@ -79,7 +75,7 @@ func (s *Gateways) setBlocked(ctx context.Context, id int64, blocked bool) (doma
 }
 
 // Authenticate finds the gateway by its API key. Errors: domain.ErrNotFound
-// for a missing or unknown key (401), ErrGatewayBlocked (403). A key of the
+// for a missing or unknown key (401), domain.ErrGatewayBlocked (403). A key of the
 // wrong shape is refused without a database lookup.
 func (s *Gateways) Authenticate(ctx context.Context, key string) (domain.Gateway, error) {
 	if len(key) != gatewayKeyLen || !strings.HasPrefix(key, GatewayKeyPrefix) {
@@ -90,7 +86,7 @@ func (s *Gateways) Authenticate(ctx context.Context, key string) (domain.Gateway
 		return domain.Gateway{}, fmt.Errorf("authenticate gateway: %w", err)
 	}
 	if g.Blocked {
-		return domain.Gateway{}, ErrGatewayBlocked
+		return domain.Gateway{}, domain.ErrGatewayBlocked
 	}
 	return g, nil
 }

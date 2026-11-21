@@ -133,6 +133,9 @@ func (brokenGateways) List(context.Context) ([]domain.Gateway, error) { return n
 func (brokenGateways) Block(context.Context, int64) (domain.Gateway, error) {
 	return domain.Gateway{}, errDBDown
 }
+func (brokenGateways) Authenticate(context.Context, string) (domain.Gateway, error) {
+	return domain.Gateway{}, errDBDown
+}
 func (brokenGateways) Unblock(context.Context, int64) (domain.Gateway, error) {
 	return domain.Gateway{}, errDBDown
 }
