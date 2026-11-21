@@ -97,7 +97,7 @@ func testBatch() domain.BatchRequest {
 
 func TestClient_RequestShape(t *testing.T) {
 	srv := newFake(t, signKey, reply{code: 200, body: `{"accepted":1,"duplicates":0,"rejected":[]}`})
-	c := NewClient("http://server:8080", "gwk_key", signKey, srv, zap.NewNop())
+	c := NewClient(ClientOptions{BaseURL: "http://server:8080", GatewayKey: "gwk_key", SignKey: signKey, Transport: srv, Log: zap.NewNop()})
 	res, err := c.SendBatch(t.Context(), testBatch())
 	if err != nil || res.Accepted != 1 || res.Rejected == nil {
 		t.Fatalf("SendBatch = %+v, %v", res, err)
@@ -118,7 +118,7 @@ func TestClient_RequestShape(t *testing.T) {
 
 func TestClient_NoSignKey(t *testing.T) {
 	srv := newFake(t, nil)
-	c := NewClient("http://s", "k", nil, srv, zap.NewNop())
+	c := NewClient(ClientOptions{BaseURL: "http://s", GatewayKey: "k", SignKey: nil, Transport: srv, Log: zap.NewNop()})
 	if _, err := c.SendBatch(t.Context(), testBatch()); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestClient_RetriesServerErrors(t *testing.T) {
 		e := reply{code: 503, body: `{"error":"database unavailable"}`}
 		srv := newFake(t, signKey, e, e, e, e)
 		core, logs := observer.New(zapcore.WarnLevel)
-		c := NewClient("http://s", "k", signKey, srv, zap.New(core))
+		c := NewClient(ClientOptions{BaseURL: "http://s", GatewayKey: "k", SignKey: signKey, Transport: srv, Log: zap.New(core)})
 		start := time.Now()
 		_, err := c.SendBatch(t.Context(), testBatch())
 		if !errors.Is(err, errTransient) || !strings.Contains(err.Error(), "database unavailable") {
@@ -166,7 +166,7 @@ func TestClient_RecoversAfterTransientFailures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				srv := newFake(t, signKey, first)
-				c := NewClient("http://s", "k", signKey, srv, zap.NewNop())
+				c := NewClient(ClientOptions{BaseURL: "http://s", GatewayKey: "k", SignKey: signKey, Transport: srv, Log: zap.NewNop()})
 				if _, err := c.SendBatch(t.Context(), testBatch()); err != nil {
 					t.Fatalf("second attempt must succeed: %v", err)
 				}
@@ -192,7 +192,7 @@ func TestClient_NoRetryOn4xx(t *testing.T) {
 	}
 	for _, tt := range tests {
 		srv := newFake(t, signKey, reply{code: tt.code, body: `{"error":"refused"}`})
-		c := NewClient("http://s", "k", signKey, srv, zap.NewNop())
+		c := NewClient(ClientOptions{BaseURL: "http://s", GatewayKey: "k", SignKey: signKey, Transport: srv, Log: zap.NewNop()})
 		_, err := c.SendBatch(t.Context(), testBatch())
 		if err == nil || len(srv.calls) != 1 || errors.Is(err, errTransient) {
 			t.Errorf("%d: err = %v after %d calls; want one call, not transient", tt.code, err, len(srv.calls))
@@ -213,7 +213,7 @@ func TestClient_BadAnswers(t *testing.T) {
 	// A 200 that is not JSON: not repeated (the server would answer the
 	// same), readings kept.
 	srv := newFake(t, signKey, reply{code: 200, body: `not json`})
-	c := NewClient("http://s", "k", signKey, srv, zap.NewNop())
+	c := NewClient(ClientOptions{BaseURL: "http://s", GatewayKey: "k", SignKey: signKey, Transport: srv, Log: zap.NewNop()})
 	if _, err := c.SendBatch(t.Context(), testBatch()); err == nil || len(srv.calls) != 1 {
 		t.Errorf("err = %v after %d calls", err, len(srv.calls))
 	}
@@ -221,7 +221,7 @@ func TestClient_BadAnswers(t *testing.T) {
 	long := `{"error":"` + strings.Repeat("x", maxAnswerBytes) + `"}`
 	synctest.Test(t, func(t *testing.T) {
 		srv := newFake(t, nil, reply{code: 200, body: long}, reply{code: 200, body: `{}`})
-		c := NewClient("http://s", "k", nil, srv, zap.NewNop())
+		c := NewClient(ClientOptions{BaseURL: "http://s", GatewayKey: "k", SignKey: nil, Transport: srv, Log: zap.NewNop()})
 		if _, err := c.SendBatch(t.Context(), testBatch()); err != nil || len(srv.calls) != 2 {
 			t.Errorf("err = %v after %d calls; want a retry", err, len(srv.calls))
 		}
@@ -233,7 +233,7 @@ func TestClient_CancelStopsRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := reply{code: 503, body: `{}`}
 		srv := newFake(t, signKey, e, e, e, e)
-		c := NewClient("http://s", "k", signKey, srv, zap.NewNop())
+		c := NewClient(ClientOptions{BaseURL: "http://s", GatewayKey: "k", SignKey: signKey, Transport: srv, Log: zap.NewNop()})
 		ctx, cancel := context.WithCancel(t.Context())
 		go func() {
 			time.Sleep(2 * time.Second) // during the 3 s pause

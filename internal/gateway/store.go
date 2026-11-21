@@ -98,20 +98,30 @@ type Source struct {
 	clock *Clock
 	fleet *Fleet
 	buf   *Buffer
+	stats *Stats
 }
 
-// NewSource wires the parts.
-func NewSource(clock *Clock, fleet *Fleet, buf *Buffer) *Source {
-	return &Source{clock: clock, fleet: fleet, buf: buf}
+// NewSource wires the parts; stats counts the readings and devices heard.
+func NewSource(clock *Clock, fleet *Fleet, buf *Buffer, stats *Stats) *Source {
+	return &Source{clock: clock, fleet: fleet, buf: buf, stats: stats}
 }
 
 // Poll takes the readings due by the model time into the buffer and returns
-// how many there were.
+// how many there were. A poll without readings (between whole model hours)
+// keeps the previous devices_heard: the devices are not silent, just not due.
 func (s *Source) Poll() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rs := s.fleet.Poll(s.clock.Now())
 	s.buf.Add(rs...)
+	if len(rs) > 0 {
+		heard := map[string]struct{}{}
+		for _, r := range rs {
+			heard[r.Serial] = struct{}{}
+		}
+		s.stats.readingsCollected.Add(uint64(len(rs)))
+		s.stats.devicesHeard.Store(uint32(len(heard))) //nolint:gosec // at most -n ≤ 10000 devices
+	}
 	return len(rs)
 }
 

@@ -42,27 +42,46 @@ const (
 )
 
 // Client talks to the server's gateway API: gzip both ways, HashSHA256 on the
-// uncompressed bodies, repeats after 1, 3 and 5 s (spec п. 6.1, 7.4).
+// uncompressed bodies, repeats after 1, 3 and 5 s (spec п. 6.1, 7.4). At most
+// MaxConcurrent requests are on the wire at once, batches and heartbeats
+// together (spec п. 7.2, -l).
 type Client struct {
 	baseURL    string
 	gatewayKey string
 	signKey    []byte
 	http       *http.Client
 	retry      retry.Retrier
+	slots      chan struct{} // a token per request on the wire
 }
 
-// NewClient returns a client of the server at baseURL. An empty signKey
-// turns signing off. transport may be nil for http.DefaultTransport.
-func NewClient(baseURL, gatewayKey string, signKey []byte, transport http.RoundTripper, log *zap.Logger) *Client {
+// ClientOptions configure a Client.
+type ClientOptions struct {
+	BaseURL       string
+	GatewayKey    string
+	SignKey       []byte            // empty: no signing
+	MaxConcurrent int               // -l; below 1 is 1
+	Transport     http.RoundTripper // nil: http.DefaultTransport
+	Stats         *Stats            // counts the repeats; nil: not counted
+	Log           *zap.Logger
+}
+
+// NewClient returns a client of the server at o.BaseURL.
+func NewClient(o ClientOptions) *Client {
+	stats := o.Stats
+	if stats == nil {
+		stats = &Stats{}
+	}
 	return &Client{
-		baseURL:    baseURL,
-		gatewayKey: gatewayKey,
-		signKey:    signKey,
-		http:       &http.Client{Timeout: RequestTimeout, Transport: transport},
+		baseURL:    o.BaseURL,
+		gatewayKey: o.GatewayKey,
+		signKey:    o.SignKey,
+		http:       &http.Client{Timeout: RequestTimeout, Transport: o.Transport},
+		slots:      make(chan struct{}, max(o.MaxConcurrent, 1)),
 		retry: retry.Retrier{
 			Retryable: func(err error) bool { return errors.Is(err, errTransient) },
 			OnRetry: func(attempt int, wait time.Duration, err error) {
-				log.Warn("send failed, retrying",
+				stats.sendRetries.Add(1)
+				o.Log.Warn("send failed, retrying",
 					zap.Int("attempt", attempt), zap.Duration("wait", wait), zap.Error(err))
 			},
 		},
@@ -105,8 +124,17 @@ func (c *Client) post(ctx context.Context, path string, in, out any) error {
 	})
 }
 
-// attempt makes one request and returns the uncompressed body of a 200.
+// attempt makes one request and returns the uncompressed body of a 200. It
+// holds a slot only for the request itself: a pause between repeats leaves
+// it to others.
 func (c *Client) attempt(ctx context.Context, path string, gzBody []byte, sig string) ([]byte, error) {
+	select {
+	case c.slots <- struct{}{}:
+		defer func() { <-c.slots }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(gzBody))
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)

@@ -107,7 +107,7 @@ func newTestSource(t *testing.T) (*Source, *Buffer) {
 	t.Helper()
 	clock := NewClock(30*day, 3600)
 	buf := NewBuffer(nil)
-	return NewSource(clock, NewFleet(testGatewayKey, 4, clock.Now(), nil), buf), buf
+	return NewSource(clock, NewFleet(testGatewayKey, 4, clock.Now(), nil), buf, &Stats{}), buf
 }
 
 // A snapshot never catches the devices ahead of or behind their readings:

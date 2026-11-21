@@ -26,19 +26,23 @@ type Sender struct {
 	interval  time.Duration
 	workers   int
 	changed   func() // called after readings left the buffer (-i 0 saves)
+	stats     *Stats
 	log       *zap.Logger
 
 	failed atomic.Bool // a send of the current round failed
 }
 
-// NewSender wires a sender. changed may be nil.
+// NewSender wires a sender. changed and stats may be nil.
 func NewSender(buf *Buffer, client BatchSender, batchSize int, interval time.Duration, workers int,
-	changed func(), log *zap.Logger) *Sender {
+	changed func(), stats *Stats, log *zap.Logger) *Sender {
 	if changed == nil {
 		changed = func() {}
 	}
+	if stats == nil {
+		stats = &Stats{}
+	}
 	return &Sender{buf: buf, client: client, batchSize: batchSize, interval: interval,
-		workers: max(workers, 1), changed: changed, log: log}
+		workers: max(workers, 1), changed: changed, stats: stats, log: log}
 }
 
 // Run dispatches batches until ctx is done, then waits for the workers to
@@ -109,6 +113,7 @@ func (s *Sender) send(ctx context.Context, b Batch) {
 	case err == nil:
 		s.buf.Ack(b.ID)
 		s.changed()
+		s.stats.batchesSent.Add(1)
 		log.Info("batch sent", zap.Int("accepted", res.Accepted),
 			zap.Int("duplicates", res.Duplicates), zap.Int("rejected", len(res.Rejected)))
 	case errors.Is(err, ErrPoison):
@@ -116,12 +121,16 @@ func (s *Sender) send(ctx context.Context, b Batch) {
 		// sent forever.
 		s.buf.Ack(b.ID)
 		s.changed()
+		s.stats.sendErrors.Add(1)
 		log.Error("batch refused by the server, readings dropped", zap.Error(err))
 	default:
 		// ErrAuth, a failure after all repeats, an unexpected answer or a
 		// shutdown: keep the readings for a later round.
 		s.buf.Release(b.ID)
 		s.failed.Store(true)
+		if ctx.Err() == nil { // a shutdown is not a failed send
+			s.stats.sendErrors.Add(1)
+		}
 		if errors.Is(err, ErrAuth) {
 			log.Error("gateway refused by the server, readings kept", zap.Error(err))
 		} else {

@@ -38,10 +38,14 @@ func Run(ctx context.Context, cfg config.Gateway, log *zap.Logger) error {
 	}
 	fleet := NewFleet(cfg.GatewayKey.Value(), cfg.Devices, clock.Now(), state.Devices)
 	buf := NewBuffer(state.Readings)
-	src := NewSource(clock, fleet, buf)
+	stats := &Stats{}
+	src := NewSource(clock, fleet, buf, stats)
 	saver := NewSaver(cfg.FileStoragePath, cfg.StoreInterval, src, log)
-	client := NewClient(cfg.ServerURL, cfg.GatewayKey.Value(), []byte(cfg.Key.Value()), nil, log)
-	sender := NewSender(buf, client, cfg.BatchSize, cfg.ReportInterval, cfg.RateLimit, saver.Changed, log)
+	client := NewClient(ClientOptions{
+		BaseURL: cfg.ServerURL, GatewayKey: cfg.GatewayKey.Value(), SignKey: []byte(cfg.Key.Value()),
+		MaxConcurrent: cfg.RateLimit, Stats: stats, Log: log,
+	})
+	sender := NewSender(buf, client, cfg.BatchSize, cfg.ReportInterval, cfg.RateLimit, saver.Changed, stats, log)
 
 	log.Info("simulator started",
 		zap.Bool("restored", restored),

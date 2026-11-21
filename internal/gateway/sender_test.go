@@ -102,7 +102,7 @@ func TestSender_PoolLimitAndExactlyOnce(t *testing.T) {
 		buf := NewBuffer(nil)
 		fill(buf, 0, 1000)
 		srv := &fakeSender{delay: 4 * time.Second} // slower than the interval
-		s := NewSender(buf, srv, 50, 2*time.Second, 3, nil, zap.NewNop())
+		s := NewSender(buf, srv, 50, 2*time.Second, 3, nil, nil, zap.NewNop())
 		stop := runSender(t, s)
 
 		for i := range 5 { // producers keep adding while sends are slow
@@ -148,7 +148,7 @@ func TestSender_Outcomes(t *testing.T) {
 				fill(buf, 0, 10)
 				srv := &fakeSender{answer: func(int, domain.BatchRequest) error { return tt.err }}
 				var changed atomic.Int32
-				s := NewSender(buf, srv, 100, 10*time.Second, 2, func() { changed.Add(1) }, zap.NewNop())
+				s := NewSender(buf, srv, 100, 10*time.Second, 2, func() { changed.Add(1) }, nil, zap.NewNop())
 				stop := runSender(t, s)
 				time.Sleep(15 * time.Second) // one round
 				stop()
@@ -178,7 +178,7 @@ func TestSender_FailedRoundStopsAndRetriesNextRound(t *testing.T) {
 			}
 			return nil
 		}}
-		s := NewSender(buf, srv, 10, 10*time.Second, 1, nil, zap.NewNop())
+		s := NewSender(buf, srv, 10, 10*time.Second, 1, nil, nil, zap.NewNop())
 		stop := runSender(t, s)
 
 		time.Sleep(15 * time.Second) // round 1: one failure, stop
@@ -210,7 +210,7 @@ func TestSender_Shutdown(t *testing.T) {
 				buf := NewBuffer(nil)
 				fill(buf, 0, 30)
 				srv := &fakeSender{delay: 20 * time.Second}
-				s := NewSender(buf, srv, 10, time.Second, 2, nil, zap.NewNop())
+				s := NewSender(buf, srv, 10, time.Second, 2, nil, nil, zap.NewNop())
 				ctx, cancel := context.WithCancel(t.Context())
 				sendCtx, cancelSends := context.WithCancel(t.Context())
 				defer cancelSends()
@@ -239,7 +239,7 @@ func TestSender_Shutdown(t *testing.T) {
 }
 
 func TestNewSender_Defaults(t *testing.T) {
-	s := NewSender(NewBuffer(nil), &fakeSender{}, 1, time.Second, 0, nil, zap.NewNop())
+	s := NewSender(NewBuffer(nil), &fakeSender{}, 1, time.Second, 0, nil, nil, zap.NewNop())
 	if s.workers != 1 {
 		t.Errorf("workers = %d, want at least 1", s.workers)
 	}
