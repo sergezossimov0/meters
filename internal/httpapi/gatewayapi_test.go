@@ -6,9 +6,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 
+	"github.com/sergezossimov0/meters/internal/auth"
 	"github.com/sergezossimov0/meters/internal/httpapi/middleware"
 	"github.com/sergezossimov0/meters/internal/service"
 	"github.com/sergezossimov0/meters/internal/sign"
@@ -19,6 +21,7 @@ var testSignKey = []byte("test-sign-key")
 
 type gatewayEnv struct {
 	h        http.Handler
+	tokens   *auth.Tokens
 	svc      *service.Gateways
 	readings *memory.Readings
 	key      string // API key of an active gateway
@@ -41,15 +44,20 @@ func newGatewayAPI(t *testing.T, signKey []byte) gatewayEnv {
 		t.Fatal(err)
 	}
 	readings := memory.NewReadings()
+	tokens, err := auth.NewTokens([]byte(strings.Repeat("k", auth.MinSecretBytes)), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
 	h := NewRouter(Deps{
 		Log:          zap.NewNop(),
 		DB:           pingerFunc(func(context.Context) error { return nil }),
 		MaxBodyBytes: 1 << 20,
+		Tokens:       tokens,
 		Gateways:     svc,
 		SignKey:      signKey,
 		Ingest:       service.NewIngest(readings),
 	})
-	return gatewayEnv{h: h, svc: svc, readings: readings, key: key, blocked: blocked}
+	return gatewayEnv{h: h, tokens: tokens, svc: svc, readings: readings, key: key, blocked: blocked}
 }
 
 // send posts body to path with the given gateway key and signature

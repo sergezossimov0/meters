@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sergezossimov0/meters/internal/domain"
 	"github.com/sergezossimov0/meters/internal/storage/memory"
@@ -119,5 +120,38 @@ func TestGateways_BlockListUnknown(t *testing.T) {
 	}
 	if _, err := s.Unblock(ctx, 999); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("Unblock(999) error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestGateways_Heartbeat(t *testing.T) {
+	ctx := t.Context()
+	s := NewGateways(memory.NewGateways())
+	g, _, _ := s.Create(ctx, "gw")
+	hb := domain.Heartbeat{
+		BootID: domain.NewBootID(), Seq: 1, SentAt: time.Now(), ReportIntervalS: 10,
+		Host: domain.HostStats{MemTotalBytes: 2, MemFreeBytes: 1, CPUPct: []float64{5}},
+	}
+	if applied, err := s.Heartbeat(ctx, g.ID, hb); err != nil || !applied {
+		t.Fatalf("first heartbeat: %v, %v", applied, err)
+	}
+	if applied, err := s.Heartbeat(ctx, g.ID, hb); err != nil || applied {
+		t.Errorf("repeat: %v, %v; want not applied, no error", applied, err)
+	}
+	st, err := s.Status(ctx, g.ID)
+	if err != nil || st.Heartbeat.BootID != hb.BootID {
+		t.Errorf("Status = %+v, %v", st, err)
+	}
+
+	bad := hb
+	bad.Seq = 0
+	if _, err := s.Heartbeat(ctx, g.ID, bad); !errors.Is(err, domain.ErrInvalid) {
+		t.Errorf("seq 0: %v, want ErrInvalid", err)
+	}
+	hb.Seq = 2
+	if _, err := s.Heartbeat(ctx, 999, hb); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("unknown gateway: %v, want ErrNotFound", err)
+	}
+	if _, err := s.Status(ctx, 999); !errors.Is(err, domain.ErrNotFound) {
+		t.Errorf("Status(999): %v, want ErrNotFound", err)
 	}
 }

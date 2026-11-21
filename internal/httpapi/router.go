@@ -79,6 +79,7 @@ func NewRouter(d Deps) http.Handler {
 				r.Post("/gateways", createGateway(d.Log, d.Gateways))
 				r.Post("/gateways/{id}/block", setGatewayBlocked(d.Log, d.Gateways, true))
 				r.Post("/gateways/{id}/unblock", setGatewayBlocked(d.Log, d.Gateways, false))
+				r.Get("/gateways/{id}/status", gatewayStatus(d.Log, d.Gateways))
 			})
 		})
 	})
@@ -94,7 +95,7 @@ func NewRouter(d Deps) http.Handler {
 		middleware.VerifyRequest(d.SignKey),
 	).Route("/gateway/v1", func(r chi.Router) {
 		r.Post("/readings", ingestReadings(d.Log, d.Ingest))
-		// POST /heartbeat — L4.
+		r.Post("/heartbeat", heartbeat(d.Log, d.Gateways))
 	})
 	return r
 }

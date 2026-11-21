@@ -25,18 +25,22 @@ type GatewayService interface {
 	List(ctx context.Context) ([]domain.Gateway, error)
 	Block(ctx context.Context, id int64) (domain.Gateway, error)
 	Unblock(ctx context.Context, id int64) (domain.Gateway, error)
+	Heartbeat(ctx context.Context, gatewayID int64, hb domain.Heartbeat) (bool, error)
+	Status(ctx context.Context, id int64) (domain.GatewayStatus, error)
 }
 
 type gatewayJSON struct {
-	ID              int64      `json:"id"`
-	Name            string     `json:"name"`
-	Blocked         bool       `json:"blocked"`
-	LastHeartbeatAt *time.Time `json:"last_heartbeat_at"` // null until the first heartbeat (L4)
-	CreatedAt       time.Time  `json:"created_at"`
+	ID              int64             `json:"id"`
+	Name            string            `json:"name"`
+	Blocked         bool              `json:"blocked"`
+	LastHeartbeatAt *time.Time        `json:"last_heartbeat_at"` // null until the first heartbeat
+	Connection      domain.Connection `json:"connection"`        // blocked, no_data, online, offline
+	CreatedAt       time.Time         `json:"created_at"`
 }
 
 func toGatewayJSON(g domain.Gateway) gatewayJSON {
-	return gatewayJSON{ID: g.ID, Name: g.Name, Blocked: g.Blocked, LastHeartbeatAt: g.LastHeartbeatAt, CreatedAt: g.CreatedAt}
+	return gatewayJSON{ID: g.ID, Name: g.Name, Blocked: g.Blocked, LastHeartbeatAt: g.LastHeartbeatAt,
+		Connection: g.Connection(time.Now()), CreatedAt: g.CreatedAt}
 }
 
 // listGateways: GET /api/admin/gateways → 200 [gateway, ...] ordered by id.
@@ -123,4 +127,60 @@ func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+type statusJSON struct {
+	ReceivedAt time.Time        `json:"received_at"`
+	Heartbeat  domain.Heartbeat `json:"heartbeat"`
+}
+
+// gatewayStatus: GET /api/admin/gateways/{id}/status → 200 {received_at,
+// heartbeat} with the last applied snapshot; 404 when there is none yet or
+// no such gateway (spec п. 6.2).
+func gatewayStatus(log *zap.Logger, gateways GatewayService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		st, err := gateways.Status(r.Context(), id)
+		switch {
+		case err == nil:
+			writeJSON(w, log, http.StatusOK, statusJSON{ReceivedAt: st.ReceivedAt, Heartbeat: st.Heartbeat})
+		case errors.Is(err, domain.ErrNotFound):
+			middleware.WriteError(w, http.StatusNotFound, "no heartbeat from this gateway")
+		default:
+			writeInternal(w, r, log, err)
+		}
+	}
+}
+
+// heartbeat: POST /gateway/v1/heartbeat → 200 {"applied": bool}; 400 for a
+// broken snapshot. Unknown fields are ignored, as for readings. It sits
+// behind GatewayAuth.
+func heartbeat(log *zap.Logger, gateways GatewayService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		gw, ok := middleware.GatewayFrom(r.Context())
+		if !ok {
+			writeInternal(w, r, log, errNoGateway)
+			return
+		}
+		var hb domain.Heartbeat
+		if !decodeGatewayJSON(w, r, &hb) {
+			return
+		}
+		applied, err := gateways.Heartbeat(r.Context(), gw.ID, hb)
+		switch {
+		case err == nil:
+			log.Debug("heartbeat", zap.Int64("gateway_id", gw.ID), zap.String("boot_id", hb.BootID),
+				zap.Uint64("seq", hb.Seq), zap.Bool("applied", applied))
+			writeJSON(w, log, http.StatusOK, struct {
+				Applied bool `json:"applied"`
+			}{applied})
+		case writeInvalid(w, err):
+			log.Info("heartbeat refused", zap.Int64("gateway_id", gw.ID), zap.Error(err))
+		default:
+			writeInternal(w, r, log, err)
+		}
+	}
 }

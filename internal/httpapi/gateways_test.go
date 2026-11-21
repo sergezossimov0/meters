@@ -136,6 +136,12 @@ func (brokenGateways) Block(context.Context, int64) (domain.Gateway, error) {
 func (brokenGateways) Authenticate(context.Context, string) (domain.Gateway, error) {
 	return domain.Gateway{}, errDBDown
 }
+func (brokenGateways) Heartbeat(context.Context, int64, domain.Heartbeat) (bool, error) {
+	return false, errDBDown
+}
+func (brokenGateways) Status(context.Context, int64) (domain.GatewayStatus, error) {
+	return domain.GatewayStatus{}, errDBDown
+}
 func (brokenGateways) Unblock(context.Context, int64) (domain.Gateway, error) {
 	return domain.Gateway{}, errDBDown
 }
@@ -149,6 +155,7 @@ func TestGateways_InternalError(t *testing.T) {
 		e.do(t, http.MethodPost, "/api/admin/gateways", `{"name":"gw"}`, admin),
 		e.do(t, http.MethodPost, "/api/admin/gateways/1/block", "", admin),
 		e.do(t, http.MethodPost, "/api/admin/gateways/1/unblock", "", admin),
+		e.do(t, http.MethodGet, "/api/admin/gateways/1/status", "", admin),
 	} {
 		if rec.Code != http.StatusInternalServerError || errorBody(t, rec) != "internal error" {
 			t.Errorf("status = %d, body %s; want 500 internal error", rec.Code, rec.Body)

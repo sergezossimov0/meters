@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sergezossimov0/meters/internal/domain"
 	"github.com/sergezossimov0/meters/internal/storage"
@@ -102,4 +103,28 @@ func newGatewayKey() string {
 	b := make([]byte, gatewayKeyBytes)
 	_, _ = rand.Read(b) // never fails since Go 1.24
 	return GatewayKeyPrefix + base64.RawURLEncoding.EncodeToString(b)
+}
+
+// Heartbeat checks a snapshot from the gateway and applies it (spec п. 6.1).
+// applied is false for a repeat or a late snapshot; for the gateway both are
+// success. Errors: domain.ErrInvalid (400) with the reason.
+func (s *Gateways) Heartbeat(ctx context.Context, gatewayID int64, hb domain.Heartbeat) (bool, error) {
+	if err := hb.Validate(time.Now()); err != nil {
+		return false, err
+	}
+	applied, err := s.repo.ApplyHeartbeat(ctx, gatewayID, hb)
+	if err != nil {
+		return false, fmt.Errorf("heartbeat of gateway %d: %w", gatewayID, err)
+	}
+	return applied, nil
+}
+
+// Status returns the gateway's last applied snapshot; domain.ErrNotFound if
+// there is none or no such gateway.
+func (s *Gateways) Status(ctx context.Context, id int64) (domain.GatewayStatus, error) {
+	st, err := s.repo.Status(ctx, id)
+	if err != nil {
+		return domain.GatewayStatus{}, fmt.Errorf("status of gateway %d: %w", id, err)
+	}
+	return st, nil
 }
