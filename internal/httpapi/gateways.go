@@ -14,6 +14,9 @@ import (
 	"github.com/sergezossimov0/meters/internal/httpapi/middleware"
 )
 
+// errNoGateway: a /gateway/v1 handler runs without GatewayAuth before it.
+var errNoGateway = errors.New("no gateway in the request context")
+
 // GatewayService is what the admin gateway handlers and the /gateway/v1
 // authentication need; *service.Gateways implements it.
 type GatewayService interface {

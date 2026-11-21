@@ -18,10 +18,11 @@ import (
 var testSignKey = []byte("test-sign-key")
 
 type gatewayEnv struct {
-	h       http.Handler
-	svc     *service.Gateways
-	key     string // API key of an active gateway
-	blocked string // API key of a blocked gateway
+	h        http.Handler
+	svc      *service.Gateways
+	readings *memory.Readings
+	key      string // API key of an active gateway
+	blocked  string // API key of a blocked gateway
 }
 
 func newGatewayAPI(t *testing.T, signKey []byte) gatewayEnv {
@@ -39,14 +40,16 @@ func newGatewayAPI(t *testing.T, signKey []byte) gatewayEnv {
 	if _, err := svc.Block(ctx, b.ID); err != nil {
 		t.Fatal(err)
 	}
+	readings := memory.NewReadings()
 	h := NewRouter(Deps{
 		Log:          zap.NewNop(),
 		DB:           pingerFunc(func(context.Context) error { return nil }),
-		MaxBodyBytes: 1 << 10,
+		MaxBodyBytes: 1 << 20,
 		Gateways:     svc,
 		SignKey:      signKey,
+		Ingest:       service.NewIngest(readings),
 	})
-	return gatewayEnv{h: h, svc: svc, key: key, blocked: blocked}
+	return gatewayEnv{h: h, svc: svc, readings: readings, key: key, blocked: blocked}
 }
 
 // send posts body to path with the given gateway key and signature
@@ -65,12 +68,14 @@ func (e gatewayEnv) send(path, body, key, sig string) *httptest.ResponseRecorder
 	return rec
 }
 
+// statusBatch is a minimal valid batch: one device with its state only.
+const statusBatch = `{"batch_id":"b1","items":[{"device_serial":"A","model":"M","device_status":{}}]}`
+
 // The order of checks: key (401/403) before the signature (400), and every
-// answer, errors included, is signed. /gateway/v1 has no routes until 2.7,
-// so a request that passes all checks gets a signed 404.
+// answer, errors included, is signed.
 func TestGatewayGroup_Order(t *testing.T) {
 	e := newGatewayAPI(t, testSignKey)
-	const body = `{"batch_id":"b1"}`
+	const body = statusBatch
 	good := sign.Sum([]byte(body), testSignKey)
 	bad := sign.Sum([]byte(body+" "), testSignKey)
 	const path = "/gateway/v1/readings"
@@ -86,13 +91,16 @@ func TestGatewayGroup_Order(t *testing.T) {
 		{"blocked, bad signature", e.blocked, bad, http.StatusForbidden, "gateway is blocked"},
 		{"valid key, bad signature", e.key, bad, http.StatusBadRequest, "invalid HashSHA256 signature"},
 		{"valid key, no signature", e.key, "", http.StatusBadRequest, "missing HashSHA256 signature"},
-		{"all valid", e.key, good, http.StatusNotFound, "not found"},
+		{"all valid", e.key, good, http.StatusOK, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := e.send(path, body, tt.key, tt.sig)
-			if rec.Code != tt.want || !strings.Contains(errorBody(t, rec), tt.wantErr) {
+			if rec.Code != tt.want {
 				t.Fatalf("got %d %s, want %d %q", rec.Code, rec.Body, tt.want, tt.wantErr)
+			}
+			if tt.wantErr != "" && !strings.Contains(errorBody(t, rec), tt.wantErr) {
+				t.Fatalf("got %s, want error %q", rec.Body, tt.wantErr)
 			}
 			if !sign.Verify(rec.Body.Bytes(), testSignKey, rec.Header().Get(sign.Header)) {
 				t.Errorf("response is not signed (header %q)", rec.Header().Get(sign.Header))
@@ -108,9 +116,21 @@ func TestGatewayGroup_NoSignKey(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized || rec.Header().Get(sign.Header) != "" {
 		t.Errorf("no key: %d, signature %q; want 401 unsigned", rec.Code, rec.Header().Get(sign.Header))
 	}
-	rec = e.send("/gateway/v1/readings", `{}`, e.key, "bogus")
-	if rec.Code != http.StatusNotFound || rec.Header().Get(sign.Header) != "" {
+	rec = e.send("/gateway/v1/readings", statusBatch, e.key, "bogus")
+	if rec.Code != http.StatusOK || rec.Header().Get(sign.Header) != "" {
 		t.Errorf("valid key: %d, signature %q; want to pass the checks unsigned", rec.Code, rec.Header().Get(sign.Header))
+	}
+}
+
+// An unknown path below /gateway/v1 still needs the key and is signed.
+func TestGatewayGroup_UnknownPath(t *testing.T) {
+	e := newGatewayAPI(t, testSignKey)
+	if rec := e.send("/gateway/v1/nope", `{}`, "", ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("without a key: %d, want 401", rec.Code)
+	}
+	rec := e.send("/gateway/v1/nope", `{}`, e.key, sign.Sum([]byte(`{}`), testSignKey))
+	if rec.Code != http.StatusNotFound || !sign.Verify(rec.Body.Bytes(), testSignKey, rec.Header().Get(sign.Header)) {
+		t.Errorf("got %d %s, want a signed 404", rec.Code, rec.Body)
 	}
 }
 

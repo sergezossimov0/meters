@@ -42,6 +42,7 @@ type Deps struct {
 	MeterTypes   MeterTypeService
 	Gateways     GatewayService
 	SignKey      []byte // HashSHA256 key for /gateway/v1; empty disables signing
+	Ingest       IngestService
 }
 
 // NewRouter builds the server's handler. Middleware order: logging sees the
@@ -91,8 +92,9 @@ func NewRouter(d Deps) http.Handler {
 		middleware.SignResponse(d.SignKey),
 		middleware.GatewayAuth(d.Gateways, d.Log),
 		middleware.VerifyRequest(d.SignKey),
-	).Route("/gateway/v1", func(chi.Router) {
-		// POST /readings — step 2.7; POST /heartbeat — L4.
+	).Route("/gateway/v1", func(r chi.Router) {
+		r.Post("/readings", ingestReadings(d.Log, d.Ingest))
+		// POST /heartbeat — L4.
 	})
 	return r
 }
