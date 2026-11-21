@@ -216,3 +216,17 @@ func fmtState(s *DeviceState) string {
 	}
 	return fmt.Sprintf("{battery=%v rssi=%v codes=%v}", f(s.BatteryPct), f(s.RSSI), codes)
 }
+
+func TestValidateBatch_TimeIsTruncatedToMicroseconds(t *testing.T) {
+	local := time.FixedZone("UTC+5", 5*3600)
+	at := time.Date(2026, 11, 21, 15, 0, 0, 123456789, local)
+	b, _, err := ValidateBatch(BatchRequest{"b", []ItemRequest{item("A", rr(at, "1"))}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := b.Items[0].Readings[0].MeasuredAt
+	want := time.Date(2026, 11, 21, 10, 0, 0, 123456000, time.UTC)
+	if !got.Equal(want) || got.Location() != time.UTC {
+		t.Errorf("measured_at = %v, want %v in UTC", got, want)
+	}
+}

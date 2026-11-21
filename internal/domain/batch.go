@@ -157,7 +157,10 @@ func ValidateBatch(req BatchRequest, now time.Time) (Batch, []Rejected, error) {
 				rejected = append(rejected, Rejected{it.DeviceSerial, j, reason})
 				continue
 			}
-			item.Readings = append(item.Readings, ItemReading{Index: j, Reading: Reading{MeasuredAt: r.MeasuredAt, Value: v}})
+			// PostgreSQL keeps microseconds: truncating here makes duplicates
+			// the same for every storage and for the gateway.
+			at := r.MeasuredAt.Truncate(time.Microsecond).UTC()
+			item.Readings = append(item.Readings, ItemReading{Index: j, Reading: Reading{MeasuredAt: at, Value: v}})
 		}
 	}
 	for i := range b.Items {

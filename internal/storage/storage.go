@@ -47,3 +47,18 @@ type GatewayRepository interface {
 	// value again is not an error. An unknown id gives domain.ErrNotFound.
 	SetBlocked(ctx context.Context, id int64, blocked bool) (domain.Gateway, error)
 }
+
+// ReadingRepository stores readings from gateways.
+type ReadingRepository interface {
+	// IngestBatch processes a checked batch from the gateway atomically
+	// (spec п. 6.1, 10.3):
+	//   - a batch_id already processed for this gateway returns the stored
+	//     result with replayed = true and changes nothing;
+	//   - unknown serials become pending devices with the model from b;
+	//   - readings of non-active devices are rejected (domain.DeviceRejection);
+	//   - readings of active devices go through domain.Classify: duplicates
+	//     are counted, the rest stored with the decrease flag.
+	// rejected are the rejections found while checking b; they become part of
+	// the stored result so a replay answers exactly the same.
+	IngestBatch(ctx context.Context, gatewayID int64, b domain.Batch, rejected []domain.Rejected) (res domain.BatchResult, replayed bool, err error)
+}
