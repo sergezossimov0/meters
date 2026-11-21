@@ -21,6 +21,7 @@ type Readings struct {
 	devices  map[string]*domain.Device  // by serial
 	readings map[int64][]domain.Reading // by device ID, sorted by MeasuredAt
 	batches  map[batchKey]domain.BatchResult
+	received []time.Time // when each stored reading arrived, for Overview
 	nextID   int64
 }
 
@@ -99,6 +100,7 @@ func (r *Readings) IngestBatch(_ context.Context, gatewayID int64, b domain.Batc
 	}
 
 	// Commit.
+	now := time.Now().UTC()
 	r.nextID = nextID
 	for _, d := range created {
 		r.devices[d.Serial] = d
@@ -107,6 +109,9 @@ func (r *Readings) IngestBatch(_ context.Context, gatewayID int64, b domain.Batc
 		rows := append(r.readings[w.id], w.rows...)
 		slices.SortFunc(rows, func(x, y domain.Reading) int { return x.MeasuredAt.Compare(y.MeasuredAt) })
 		r.readings[w.id] = rows
+		for range w.rows {
+			r.received = append(r.received, now)
+		}
 	}
 	res.Rejected = domain.SortRejected(b, rejected)
 	r.batches[key] = cloneResult(res)
@@ -153,4 +158,21 @@ func (r *Readings) StoredReadings(serial string) []domain.Reading {
 		return nil
 	}
 	return slices.Clone(r.readings[d.ID])
+}
+
+// counts returns devices by status and readings received after since.
+func (r *Readings) counts(since time.Time) (map[domain.DeviceStatus]int, int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	devices := map[domain.DeviceStatus]int{}
+	for _, d := range r.devices {
+		devices[d.Status]++
+	}
+	recent := 0
+	for _, t := range r.received {
+		if t.After(since) {
+			recent++
+		}
+	}
+	return devices, recent
 }

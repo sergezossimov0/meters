@@ -8,8 +8,14 @@ type Gateway struct {
 	ID              int64
 	Name            string
 	Blocked         bool
-	LastHeartbeatAt *time.Time
+	LastHeartbeatAt *time.Time    // any valid heartbeat, applied or not
+	ReportInterval  time.Duration // from the last applied snapshot; 0 — none yet
 	CreatedAt       time.Time
+}
+
+// Connection derives the gateway's link state at now.
+func (g Gateway) Connection(now time.Time) Connection {
+	return GatewayConnection(g.Blocked, g.LastHeartbeatAt, g.ReportInterval, now)
 }
 
 // DeviceStatus is a step of the device life cycle (spec п. 5).

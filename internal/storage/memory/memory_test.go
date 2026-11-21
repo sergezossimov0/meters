@@ -49,3 +49,14 @@ func TestReadings(t *testing.T) {
 		return r, &readingsFixture{r: r}
 	})
 }
+
+func TestGateways_Heartbeats(t *testing.T) {
+	storagetest.HeartbeatRules(t, func(*testing.T) storage.GatewayRepository { return NewGateways() })
+}
+
+func TestOverview(t *testing.T) {
+	storagetest.OverviewRepository(t, func(*testing.T) storagetest.OverviewStores {
+		g, r := NewGateways(), NewReadings()
+		return storagetest.OverviewStores{Gateways: g, Readings: r, Overview: NewOverview(g, r), Fixture: &readingsFixture{r: r}}
+	})
+}

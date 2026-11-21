@@ -6,6 +6,7 @@ package storage
 
 import (
 	"context"
+	"time"
 
 	"github.com/sergezossimov0/meters/internal/domain"
 )
@@ -46,6 +47,25 @@ type GatewayRepository interface {
 	// SetBlocked sets the flag and returns the gateway; setting the current
 	// value again is not an error. An unknown id gives domain.ErrNotFound.
 	SetBlocked(ctx context.Context, id int64, blocked bool) (domain.Gateway, error)
+	// ApplyHeartbeat stores a checked snapshot by the rules of spec п. 6.1
+	// in one atomic step: the first one, a higher seq of the same boot_id or
+	// a later sent_at of another boot_id replaces the stored snapshot
+	// (applied = true); anything else is a repeat or late and is dropped.
+	// last_heartbeat_at moves in both cases. An unknown id gives
+	// domain.ErrNotFound.
+	ApplyHeartbeat(ctx context.Context, id int64, hb domain.Heartbeat) (applied bool, err error)
+	// Status returns the last applied snapshot. No snapshot or no gateway
+	// gives domain.ErrNotFound.
+	Status(ctx context.Context, id int64) (domain.GatewayStatus, error)
+}
+
+// OverviewRepository reads the summary for the status page.
+type OverviewRepository interface {
+	// Overview returns all gateways with their snapshots, the number of
+	// devices by status and of readings received within the last window.
+	// The window is measured by the storage's own clock: received_at is set
+	// by the database, whose clock may differ from the server's.
+	Overview(ctx context.Context, window time.Duration) (domain.Overview, error)
 }
 
 // ReadingRepository stores readings from gateways.

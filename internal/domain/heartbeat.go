@@ -149,3 +149,16 @@ func GatewayConnection(blocked bool, lastHeartbeat *time.Time, reportInterval ti
 		return ConnOnline
 	}
 }
+
+// Overview is what the status page shows (spec п. 6.3).
+type Overview struct {
+	Gateways       []GatewayOverview    // ordered by ID
+	Devices        map[DeviceStatus]int // count by status
+	RecentReadings int                  // readings received within the window
+}
+
+// GatewayOverview is a gateway with its last snapshot, if any.
+type GatewayOverview struct {
+	Gateway
+	Status *GatewayStatus
+}

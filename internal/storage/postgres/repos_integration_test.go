@@ -165,3 +165,24 @@ func TestReadings_Contract(t *testing.T) {
 		return NewReadings(pool, zap.NewNop()), readingsFixture{pool: pool}
 	})
 }
+
+func TestGateways_HeartbeatRules(t *testing.T) {
+	pool := migratedPool(t)
+	storagetest.HeartbeatRules(t, func(t *testing.T) storage.GatewayRepository {
+		truncate(t, pool, "gateway_status, gateways")
+		return NewGateways(pool, zap.NewNop())
+	})
+}
+
+func TestOverview_Contract(t *testing.T) {
+	pool := migratedPool(t)
+	storagetest.OverviewRepository(t, func(t *testing.T) storagetest.OverviewStores {
+		truncate(t, pool, "gateway_batches, readings, devices, gateway_status, gateways, users")
+		return storagetest.OverviewStores{
+			Gateways: NewGateways(pool, zap.NewNop()),
+			Readings: NewReadings(pool, zap.NewNop()),
+			Overview: NewOverview(pool, zap.NewNop()),
+			Fixture:  readingsFixture{pool: pool},
+		}
+	})
+}
