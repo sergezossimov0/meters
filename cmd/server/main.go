@@ -84,6 +84,9 @@ func run(ctx context.Context, args []string, lookupEnv config.LookupEnv) error {
 		DB:           pool,
 		MaxBodyBytes: cfg.MaxBodyBytes,
 		Version:      version,
+		Users:        users,
+		Tokens:       tokens,
+		MeterTypes:   service.NewMeterTypes(postgres.NewMeterTypes(pool, log)),
 	}))
 
 	g, gctx := errgroup.WithContext(ctx)
