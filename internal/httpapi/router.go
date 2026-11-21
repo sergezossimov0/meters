@@ -40,6 +40,7 @@ type Deps struct {
 	Users        UserService
 	Tokens       middleware.TokenParser
 	MeterTypes   MeterTypeService
+	Gateways     GatewayService
 }
 
 // NewRouter builds the server's handler. Middleware order: logging sees the
@@ -72,6 +73,11 @@ func NewRouter(d Deps) http.Handler {
 
 			r.With(middleware.RequireRole(domain.RoleAdmin)).Route("/admin", func(r chi.Router) {
 				r.Post("/meter-types", createMeterType(d.Log, d.MeterTypes))
+
+				r.Get("/gateways", listGateways(d.Log, d.Gateways))
+				r.Post("/gateways", createGateway(d.Log, d.Gateways))
+				r.Post("/gateways/{id}/block", setGatewayBlocked(d.Log, d.Gateways, true))
+				r.Post("/gateways/{id}/unblock", setGatewayBlocked(d.Log, d.Gateways, false))
 			})
 		})
 	})
