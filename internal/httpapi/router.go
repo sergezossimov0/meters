@@ -2,7 +2,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"embed"
 	"html/template"
@@ -43,6 +42,7 @@ type Deps struct {
 	Gateways     GatewayService
 	SignKey      []byte // HashSHA256 key for /gateway/v1; empty disables signing
 	Ingest       IngestService
+	Overview     OverviewSource
 }
 
 // NewRouter builds the server's handler. Middleware order: logging sees the
@@ -57,7 +57,7 @@ func NewRouter(d Deps) http.Handler {
 	r.MethodNotAllowed(methodNotAllowed)
 
 	r.Get("/ping", ping(d.Log, d.DB))
-	r.Get("/", index(d.Log, d.Version))
+	r.Get("/", index(d.Log, d.Version, d.Overview))
 
 	r.Route("/api", func(r chi.Router) {
 		r.Post("/user/register", register(d.Log, d.Users))
@@ -111,27 +111,6 @@ func ping(log *zap.Logger, db Pinger) http.HandlerFunc {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-	}
-}
-
-type indexPage struct {
-	Title   string
-	Version string
-}
-
-// index renders the status page. It renders into a buffer first so that a
-// template error still yields a clean 500 instead of a half-written page.
-func index(log *zap.Logger, version string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		var buf bytes.Buffer
-		page := indexPage{Title: "meters — состояние системы", Version: version}
-		if err := pages.ExecuteTemplate(&buf, "index.html", page); err != nil {
-			log.Error("render index", zap.Error(err))
-			middleware.WriteError(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = buf.WriteTo(w)
 	}
 }
 

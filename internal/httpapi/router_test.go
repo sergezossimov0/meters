@@ -14,6 +14,8 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/sergezossimov0/meters/internal/storage/memory"
+
 	"github.com/sergezossimov0/meters/internal/domain"
 )
 
@@ -22,7 +24,8 @@ type pingerFunc func(ctx context.Context) error
 func (f pingerFunc) Ping(ctx context.Context) error { return f(ctx) }
 
 func newTestRouter(db Pinger) http.Handler {
-	return NewRouter(Deps{Log: zap.NewNop(), DB: db, MaxBodyBytes: 1 << 20, Version: "test"})
+	return NewRouter(Deps{Log: zap.NewNop(), DB: db, MaxBodyBytes: 1 << 20, Version: "test",
+		Overview: memory.NewOverview(memory.NewGateways(), memory.NewReadings())})
 }
 
 func do(h http.Handler, method, target string, header map[string]string) *httptest.ResponseRecorder {

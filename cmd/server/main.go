@@ -90,6 +90,7 @@ func run(ctx context.Context, args []string, lookupEnv config.LookupEnv) error {
 		Gateways:     service.NewGateways(postgres.NewGateways(pool, log)),
 		SignKey:      []byte(cfg.Key.Value()),
 		Ingest:       service.NewIngest(postgres.NewReadings(pool, log)),
+		Overview:     postgres.NewOverview(pool, log),
 	}))
 
 	g, gctx := errgroup.WithContext(ctx)
