@@ -32,3 +32,18 @@ type MeterTypeRepository interface {
 	// type gives domain.ErrNotFound, a taken subtype code domain.ErrConflict.
 	CreateSubtype(ctx context.Context, typeCode string, s domain.MeterSubtype) (domain.MeterSubtype, error)
 }
+
+// GatewayRepository keeps gateways. The API key itself is never passed here,
+// only its sha256.
+type GatewayRepository interface {
+	// Create stores g with keyHash and returns it with ID and CreatedAt set.
+	// A taken keyHash gives domain.ErrConflict.
+	Create(ctx context.Context, g domain.Gateway, keyHash []byte) (domain.Gateway, error)
+	// List returns all gateways ordered by ID; none is an empty, non-nil slice.
+	List(ctx context.Context) ([]domain.Gateway, error)
+	// ByKeyHash finds the gateway whose key has this sha256.
+	ByKeyHash(ctx context.Context, keyHash []byte) (domain.Gateway, error)
+	// SetBlocked sets the flag and returns the gateway; setting the current
+	// value again is not an error. An unknown id gives domain.ErrNotFound.
+	SetBlocked(ctx context.Context, id int64, blocked bool) (domain.Gateway, error)
+}

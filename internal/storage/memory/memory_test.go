@@ -14,3 +14,7 @@ func TestUsers(t *testing.T) {
 func TestMeterTypes(t *testing.T) {
 	storagetest.MeterTypeRepository(t, func(*testing.T) storage.MeterTypeRepository { return NewMeterTypes() })
 }
+
+func TestGateways(t *testing.T) {
+	storagetest.GatewayRepository(t, func(*testing.T) storage.GatewayRepository { return NewGateways() })
+}

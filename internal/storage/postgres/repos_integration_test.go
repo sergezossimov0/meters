@@ -47,6 +47,14 @@ func TestMeterTypes_Contract(t *testing.T) {
 	})
 }
 
+func TestGateways_Contract(t *testing.T) {
+	pool := migratedPool(t)
+	storagetest.GatewayRepository(t, func(t *testing.T) storage.GatewayRepository {
+		truncate(t, pool, "gateways")
+		return NewGateways(pool, zap.NewNop())
+	})
+}
+
 // The catalogue from migration 00002 is visible through the repository.
 func TestMeterTypes_SeededCatalogue(t *testing.T) {
 	pool := migratedPool(t)
