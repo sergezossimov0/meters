@@ -174,7 +174,7 @@ func deviceStores(pool *pgxpool.Pool) func(t *testing.T) storagetest.DeviceStore
 		log := zap.NewNop()
 		return storagetest.DeviceStores{Devices: NewDevices(pool, log), Readings: NewReadings(pool, log),
 			Users: NewUsers(pool, log), MeterTypes: NewMeterTypes(pool, log), Anomalies: NewAnomalies(pool, log),
-			Fixture: readingsFixture{pool: pool}}
+			Tariffs: NewTariffs(pool, log), Billing: NewBilling(pool, log), Fixture: readingsFixture{pool: pool}}
 	}
 }
 
@@ -184,6 +184,14 @@ func TestDevices_Contract(t *testing.T) {
 
 func TestAnomalies_Contract(t *testing.T) {
 	storagetest.AnomalyRepository(t, deviceStores(migratedPool(t)))
+}
+
+func TestTariffs_Contract(t *testing.T) {
+	storagetest.TariffRepository(t, deviceStores(migratedPool(t)))
+}
+
+func TestBilling_Contract(t *testing.T) {
+	storagetest.BillingRepository(t, deviceStores(migratedPool(t)))
 }
 
 func TestGateways_HeartbeatRules(t *testing.T) {

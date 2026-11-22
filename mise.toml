@@ -77,6 +77,10 @@ run = "go test -race ./..."
 description = "Run integration tests (needs Docker for testcontainers)"
 run = "go test -race -tags=integration ./..."
 
+[tasks.test-it]
+description = "Selected integration tests, no cache (e.g. mise run test-it 'TestBilling_Contract|TestTariffs_Contract' ./internal/storage/postgres/)"
+run = "go test -race -count=1 -tags=integration -run"
+
 [tasks.test-coverage]
 description = "Run tests with coverage report"
 run = [

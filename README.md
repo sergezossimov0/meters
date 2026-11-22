@@ -19,6 +19,7 @@ mise tasks            # все задачи
 
 ```sh
 mise run test-integration   # go test -race -tags=integration ./...
+mise run test-it 'TestBilling_Contract' ./internal/storage/postgres/   # выборочно, без кэша
 ```
 
 Если Docker работает не через `/var/run/docker.sock` (Rancher Desktop, Colima), укажите сокет в `mise.local.toml` (он не попадает в git):

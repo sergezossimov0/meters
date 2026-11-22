@@ -150,3 +150,28 @@ type AnomalyRepository interface {
 	// returns how many: their batch_id may be reused afterwards.
 	DeleteBatchesBefore(ctx context.Context, t time.Time) (int, error)
 }
+
+// TariffRepository keeps tariffs (spec п. 6.2, 8.2). Tariffs are never
+// changed or deleted.
+type TariffRepository interface {
+	// Create stores a tariff of t.SubtypeCode with t.Price from t.ValidFrom
+	// and returns it with ID and Unit set. An unknown subtype gives
+	// domain.ErrBadReference, a tariff of that subtype on that date already
+	// there — domain.ErrConflict.
+	Create(ctx context.Context, t domain.Tariff) (domain.Tariff, error)
+	// List returns the tariffs of subtypeCode ("" — of all subtypes) ordered
+	// by subtype code and valid_from; none is an empty, non-nil slice.
+	List(ctx context.Context, subtypeCode string) ([]domain.Tariff, error)
+}
+
+// BillingRepository reads what a monthly bill is built from (spec п. 8.2).
+type BillingRepository interface {
+	// MonthSources returns, ordered by device ID, a domain.BillSource for
+	// every device approved before to (activated_at < to; with owner, only
+	// that owner's): the values of the last readings without the decrease
+	// flag strictly before from and before to, the tariff of its subtype on
+	// firstDay (the latest with valid_from <= firstDay) and whether a
+	// no_data or decrease anomaly overlapped [from, to): started before to
+	// and not resolved by from. None is an empty, non-nil slice.
+	MonthSources(ctx context.Context, owner *int64, from, to, firstDay time.Time) ([]domain.BillSource, error)
+}

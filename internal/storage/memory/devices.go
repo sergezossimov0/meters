@@ -76,7 +76,7 @@ func (d *Devices) withState(dev *domain.Device) domain.Device {
 // Approve implements storage.DeviceRepository. The subtype and the owner are
 // looked up before taking the lock: neither is ever deleted.
 func (d *Devices) Approve(ctx context.Context, id int64, a domain.Approval) (domain.Device, error) {
-	subtype, subErr := d.subtype(ctx, a.SubtypeCode)
+	subtype, subErr := subtypeByCode(ctx, d.types, a.SubtypeCode)
 	owner, ownerErr := d.users.ByLogin(ctx, a.OwnerLogin)
 	if ownerErr == nil && owner.Role != domain.RoleCustomer {
 		ownerErr = domain.ErrNotFound
@@ -107,8 +107,9 @@ func (d *Devices) Approve(ctx context.Context, id int64, a domain.Approval) (dom
 	return d.withState(dev), nil
 }
 
-func (d *Devices) subtype(ctx context.Context, code string) (domain.MeterSubtype, error) {
-	types, err := d.types.List(ctx)
+// subtypeByCode finds a subtype in the catalogue; none gives ErrNotFound.
+func subtypeByCode(ctx context.Context, catalogue *MeterTypes, code string) (domain.MeterSubtype, error) {
+	types, err := catalogue.List(ctx)
 	if err != nil {
 		return domain.MeterSubtype{}, err
 	}
@@ -168,16 +169,9 @@ func (d *Devices) Readings(_ context.Context, id int64, from, to time.Time) ([]d
 func (d *Devices) ValuesBefore(_ context.Context, id int64, ts []time.Time) ([]*domain.Value, error) {
 	d.r.mu.Lock()
 	defer d.r.mu.Unlock()
-	rs := d.r.readings[id]
 	out := make([]*domain.Value, len(ts))
 	for i, t := range ts {
-		for j := len(rs) - 1; j >= 0; j-- {
-			if rs[j].MeasuredAt.Before(t) && !rs[j].IsDecrease {
-				v := rs[j].Value
-				out[i] = &v
-				break
-			}
-		}
+		out[i] = d.r.valueBefore(id, t)
 	}
 	return out, nil
 }

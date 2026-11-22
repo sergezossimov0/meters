@@ -79,10 +79,16 @@ func TestOverview(t *testing.T) {
 
 func deviceStores(*testing.T) storagetest.DeviceStores {
 	r, users, types := NewReadings(), NewUsers(), NewMeterTypes()
+	tariffs := NewTariffs(types)
 	return storagetest.DeviceStores{Devices: NewDevices(r, users, types), Readings: r, Users: users,
-		MeterTypes: types, Anomalies: NewAnomalies(r), Fixture: &readingsFixture{r: r}}
+		MeterTypes: types, Anomalies: NewAnomalies(r), Tariffs: tariffs, Billing: NewBilling(r, tariffs),
+		Fixture: &readingsFixture{r: r}}
 }
 
 func TestDevices(t *testing.T) { storagetest.DeviceRepository(t, deviceStores) }
 
 func TestAnomalies(t *testing.T) { storagetest.AnomalyRepository(t, deviceStores) }
+
+func TestTariffs(t *testing.T) { storagetest.TariffRepository(t, deviceStores) }
+
+func TestBilling(t *testing.T) { storagetest.BillingRepository(t, deviceStores) }

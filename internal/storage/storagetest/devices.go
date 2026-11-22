@@ -21,6 +21,8 @@ type DeviceStores struct {
 	Users      storage.UserRepository
 	MeterTypes storage.MeterTypeRepository
 	Anomalies  storage.AnomalyRepository // for AnomalyRepository; may be nil for DeviceRepository
+	Tariffs    storage.TariffRepository  // for TariffRepository and BillingRepository; may be nil otherwise
+	Billing    storage.BillingRepository // for BillingRepository; may be nil otherwise
 	Fixture    IngestFixture             // gateways and device lookup by serial
 }
 
