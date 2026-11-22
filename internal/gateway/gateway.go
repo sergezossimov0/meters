@@ -17,8 +17,8 @@ import (
 const ShutdownGrace = 10 * time.Second
 
 // Run starts the simulator and blocks until ctx is done (spec п. 7.2):
-// device polling every -p, the buffer file every -i, sending every -r
-// through -l workers. On shutdown it stops polling and dispatching, lets
+// device polling and host metrics every -p, the buffer file every -i,
+// batches and a heartbeat every -r, at most -l requests at a time. On shutdown it stops polling and dispatching, lets
 // running sends finish for ShutdownGrace, then cancels them and saves the
 // buffer. The error is a start failure or a failed final save.
 func Run(ctx context.Context, cfg config.Gateway, log *zap.Logger) error {
@@ -46,8 +46,11 @@ func Run(ctx context.Context, cfg config.Gateway, log *zap.Logger) error {
 		MaxConcurrent: cfg.RateLimit, Stats: stats, Log: log,
 	})
 	sender := NewSender(buf, client, cfg.BatchSize, cfg.ReportInterval, cfg.RateLimit, saver.Changed, stats, log)
+	metrics := NewCollector(HostProbes(cfg.FileStoragePath), log)
+	beats := NewHeartbeater(client, cfg.ReportInterval, buf, stats, metrics, log)
 
 	log.Info("simulator started",
+		zap.String("boot_id", beats.BootID()),
 		zap.Bool("restored", restored),
 		zap.Int("buffered_readings", buf.Len()),
 		zap.Time("model_time", clock.Now()),
@@ -60,6 +63,9 @@ func Run(ctx context.Context, cfg config.Gateway, log *zap.Logger) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { poll(ctx, cfg.PollInterval, src, clock, saver, log) })
 	wg.Go(func() { saver.Run(ctx) })
+	wg.Go(func() { metrics.Run(ctx, cfg.PollInterval) })
+	// A heartbeat is not worth waiting for: it stops with ctx (spec п. 7.1).
+	wg.Go(func() { beats.Run(ctx) })
 	sent := make(chan struct{})
 	go func() { sender.Run(ctx, sendCtx); close(sent) }()
 

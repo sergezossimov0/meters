@@ -95,6 +95,16 @@ func (c *Client) SendBatch(ctx context.Context, req domain.BatchRequest) (domain
 	return res, err
 }
 
+// SendHeartbeat posts a snapshot; applied is false when the server already
+// has it or a newer one, which is success too (spec п. 6.1).
+func (c *Client) SendHeartbeat(ctx context.Context, hb domain.Heartbeat) (applied bool, err error) {
+	var res struct {
+		Applied bool `json:"applied"`
+	}
+	err = c.post(ctx, "/gateway/v1/heartbeat", hb, &res)
+	return res.Applied, err
+}
+
 // post sends in as JSON to path and decodes a 200 answer into out.
 func (c *Client) post(ctx context.Context, path string, in, out any) error {
 	body, err := json.Marshal(in)

@@ -21,13 +21,15 @@ import (
 type stand struct {
 	url      string
 	key      string
+	id       int64
+	gateways *service.Gateways
 	readings *memory.Readings
 }
 
 func newStand(t *testing.T) stand {
 	t.Helper()
 	gateways := service.NewGateways(memory.NewGateways())
-	_, key, err := gateways.Create(t.Context(), "e2e")
+	gw, key, err := gateways.Create(t.Context(), "e2e")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +39,7 @@ func newStand(t *testing.T) stand {
 		Gateways: gateways, SignKey: signKey, Ingest: service.NewIngest(readings),
 	}))
 	t.Cleanup(srv.Close)
-	return stand{url: srv.URL, key: key, readings: readings}
+	return stand{url: srv.URL, key: key, id: gw.ID, gateways: gateways, readings: readings}
 }
 
 func (s stand) config(file string) config.Gateway {
@@ -96,9 +98,24 @@ func TestRun_EndToEnd(t *testing.T) {
 		last[d.Serial] = d
 	}
 
+	// Heartbeats reached the server: the snapshot is valid and up to date.
+	st1, err := st.gateways.Status(t.Context(), st.id)
+	if err != nil {
+		t.Fatalf("status after the first run: %v", err)
+	}
+	if hb := st1.Heartbeat; hb.Seq < 10 || hb.ReportIntervalS != 1 || hb.Totals.BatchesSent == 0 ||
+		hb.Totals.ReadingsCollected == 0 || hb.Host.MemTotalBytes == 0 || hb.Runtime.Goroutines == 0 {
+		t.Errorf("last snapshot %+v; want ~60 heartbeats with counters and metrics", hb)
+	}
+
 	// Restart with -restore: the counters continue, nothing goes backwards.
 	if err := runFor(t, cfg, 300*time.Millisecond); err != nil {
 		t.Fatalf("second Run: %v", err)
+	}
+	// A new boot_id is applied though its seq starts again from 1.
+	st2, err := st.gateways.Status(t.Context(), st.id)
+	if err != nil || st2.Heartbeat.BootID == st1.Heartbeat.BootID || st2.Heartbeat.Seq >= st1.Heartbeat.Seq {
+		t.Errorf("status after restart: %+v, %v; want a new boot_id with a small seq", st2.Heartbeat, err)
 	}
 	second, _, err := Load(file)
 	if err != nil {
