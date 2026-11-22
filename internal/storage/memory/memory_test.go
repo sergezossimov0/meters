@@ -60,3 +60,11 @@ func TestOverview(t *testing.T) {
 		return storagetest.OverviewStores{Gateways: g, Readings: r, Overview: NewOverview(g, r), Fixture: &readingsFixture{r: r}}
 	})
 }
+
+func TestDevices(t *testing.T) {
+	storagetest.DeviceRepository(t, func(*testing.T) storagetest.DeviceStores {
+		r, users, types := NewReadings(), NewUsers(), NewMeterTypes()
+		return storagetest.DeviceStores{Devices: NewDevices(r, users, types), Readings: r, Users: users,
+			MeterTypes: types, Fixture: &readingsFixture{r: r}}
+	})
+}

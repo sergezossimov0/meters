@@ -82,3 +82,39 @@ type ReadingRepository interface {
 	// the stored result so a replay answers exactly the same.
 	IngestBatch(ctx context.Context, gatewayID int64, b domain.Batch, rejected []domain.Rejected) (res domain.BatchResult, replayed bool, err error)
 }
+
+// DeviceFilter narrows DeviceRepository.List; zero fields do not filter.
+type DeviceFilter struct {
+	OwnerID *int64              // only this owner's devices
+	Status  domain.DeviceStatus // only devices in this status
+}
+
+// DeviceRepository keeps the devices' life cycle and reads their readings
+// (spec п. 5, 6.2, 8.2). Devices themselves appear through
+// ReadingRepository.IngestBatch. Reads fill SubtypeCode, Unit and OwnerLogin.
+type DeviceRepository interface {
+	// List returns the devices matching f ordered by ID; none is an empty,
+	// non-nil slice.
+	List(ctx context.Context, f DeviceFilter) ([]domain.Device, error)
+	// ByID returns the device; with ownerID only if it belongs to that
+	// owner. An unknown or foreign device gives domain.ErrNotFound.
+	ByID(ctx context.Context, id int64, ownerID *int64) (domain.Device, error)
+	// Approve makes a pending device active with the subtype, owner, address
+	// and initial value of a; activated_at is set to now. In one atomic step,
+	// in this order of errors: an unknown device — domain.ErrNotFound; not
+	// pending — domain.ErrWrongStatus; an unknown subtype or an owner login
+	// that is not a customer — domain.ErrBadReference.
+	Approve(ctx context.Context, id int64, a domain.Approval) (domain.Device, error)
+	// SetStatus moves the device from status from to status to and returns
+	// it. If the device is no longer in from (changed meanwhile) it gives
+	// domain.ErrWrongStatus; an unknown device domain.ErrNotFound. Whether
+	// the move is allowed is the caller's business (domain.Transition).
+	SetStatus(ctx context.Context, id int64, from, to domain.DeviceStatus) (domain.Device, error)
+	// Readings returns the device's readings with from <= measured_at < to
+	// in time order; none is an empty, non-nil slice.
+	Readings(ctx context.Context, id int64, from, to time.Time) ([]domain.Reading, error)
+	// ValuesBefore returns, for each moment of ts, the value of the device's
+	// last reading without the decrease flag measured strictly before it,
+	// or nil if there is none (spec п. 8.2). The result has len(ts) items.
+	ValuesBefore(ctx context.Context, id int64, ts []time.Time) ([]*domain.Value, error)
+}

@@ -38,7 +38,10 @@ type Device struct {
 	Model        string
 	Status       DeviceStatus
 	SubtypeID    *int
+	SubtypeCode  string // with Unit, filled by reads from the catalogue; "" until approval
+	Unit         string
 	OwnerID      *int64
+	OwnerLogin   string // filled by reads; "" until approval
 	Address      string
 	InitialValue *Value
 	GatewayID    int64 // the gateway the device first appeared through

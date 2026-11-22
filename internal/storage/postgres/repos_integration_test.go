@@ -166,6 +166,16 @@ func TestReadings_Contract(t *testing.T) {
 	})
 }
 
+func TestDevices_Contract(t *testing.T) {
+	pool := migratedPool(t)
+	storagetest.DeviceRepository(t, func(t *testing.T) storagetest.DeviceStores {
+		truncate(t, pool, "users, gateways, meter_types")
+		log := zap.NewNop()
+		return storagetest.DeviceStores{Devices: NewDevices(pool, log), Readings: NewReadings(pool, log),
+			Users: NewUsers(pool, log), MeterTypes: NewMeterTypes(pool, log), Fixture: readingsFixture{pool: pool}}
+	})
+}
+
 func TestGateways_HeartbeatRules(t *testing.T) {
 	pool := migratedPool(t)
 	storagetest.HeartbeatRules(t, func(t *testing.T) storage.GatewayRepository {

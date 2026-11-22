@@ -45,7 +45,7 @@ func Transition(from DeviceStatus, action DeviceAction) (to DeviceStatus, repeat
 	case from == t.to && action != ActionApprove:
 		return t.to, true, nil
 	}
-	return "", false, wrongStatusf("cannot %s a device in status %s", action, from)
+	return "", false, WrongStatusf("cannot %s a device in status %s", action, from)
 }
 
 // MaxAddressLen bounds the device address, in characters.

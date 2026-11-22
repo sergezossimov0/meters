@@ -20,10 +20,20 @@ var (
 	// ErrWrongStatus: the action is not allowed in the entity's current
 	// status (approving a blocked device); the error text says why (409).
 	ErrWrongStatus = errors.New("wrong status")
+	// ErrBadReference: the input names an entity that does not exist or does
+	// not fit (an unknown subtype, an owner who is not a customer); the error
+	// text says which (422). Unlike ErrNotFound, the entity addressed by the
+	// request itself exists.
+	ErrBadReference = errors.New("bad reference")
 )
 
-// wrongStatusf builds an ErrWrongStatus with a message for the client.
-func wrongStatusf(format string, args ...any) error {
+// BadReferencef builds an ErrBadReference with a message for the client.
+func BadReferencef(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrBadReference, fmt.Sprintf(format, args...))
+}
+
+// WrongStatusf builds an ErrWrongStatus with a message for the client.
+func WrongStatusf(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrWrongStatus, fmt.Sprintf(format, args...))
 }
 
