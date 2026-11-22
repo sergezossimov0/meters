@@ -45,6 +45,8 @@ type Deps struct {
 	Overview     OverviewSource
 	Devices      DeviceService
 	Anomalies    AnomalyService
+	Tariffs      TariffService
+	Bills        BillService
 }
 
 // NewRouter builds the server's handler. Middleware order: logging sees the
@@ -77,6 +79,7 @@ func NewRouter(d Deps) http.Handler {
 			r.Get("/devices/{id}/readings", deviceReadings(d.Log, d.Devices))
 			r.Get("/devices/{id}/consumption", deviceConsumption(d.Log, d.Devices))
 			r.Get("/anomalies", listAnomalies(d.Log, d.Anomalies))
+			r.Get("/bills/{month}", getBill(d.Log, d.Bills))
 
 			r.With(middleware.RequireRole(domain.RoleAdmin)).Route("/admin", func(r chi.Router) {
 				r.Post("/meter-types", createMeterType(d.Log, d.MeterTypes))
@@ -93,6 +96,9 @@ func NewRouter(d Deps) http.Handler {
 				r.Post("/devices/{id}/unblock", setDeviceStatus(d.Log, d.Devices, domain.ActionUnblock))
 
 				r.Post("/anomalies/{id}/resolve", resolveAnomaly(d.Log, d.Anomalies))
+
+				r.Get("/tariffs", listTariffs(d.Log, d.Tariffs))
+				r.Post("/tariffs", createTariff(d.Log, d.Tariffs))
 			})
 		})
 	})

@@ -48,12 +48,15 @@ func newDevicesAPI(t *testing.T) devicesEnv {
 	if _, err := types.CreateSubtype(t.Context(), "water", domain.MeterSubtype{Code: "cold_water", Name: "Холодная вода", Unit: "m3"}); err != nil {
 		t.Fatal(err)
 	}
+	tariffs := memory.NewTariffs(types)
 	e := devicesEnv{
 		apiEnv: apiEnv{tokens: tokens, h: NewRouter(Deps{
 			Log: zap.NewNop(), MaxBodyBytes: 1 << 10, Tokens: tokens,
 			Users:     service.NewUsers(users, passwords, tokens),
 			Devices:   service.NewDevices(memory.NewDevices(readings, users, types), time.UTC),
 			Anomalies: service.NewAnomalies(memory.NewAnomalies(readings)),
+			Tariffs:   service.NewTariffs(tariffs),
+			Bills:     service.NewBills(memory.NewBilling(readings, tariffs), users, time.UTC),
 		})},
 		ingest: service.NewIngest(readings), readings: readings,
 	}
