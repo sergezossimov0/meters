@@ -1,0 +1,139 @@
+package domain
+
+import (
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+)
+
+func intp(v int) *int { return &v }
+
+func codesp(c ...string) *[]string {
+	if c == nil {
+		c = []string{}
+	}
+	return &c
+}
+
+func TestStateRules(t *testing.T) {
+	tests := []struct {
+		name          string
+		state         DeviceState
+		open, resolve []AnomalyCode
+	}{
+		{"nothing sent", DeviceState{}, nil, nil},
+		{"battery 0", DeviceState{BatteryPct: intp(0)}, []AnomalyCode{AnomalyLowBattery}, nil},
+		{"battery 14", DeviceState{BatteryPct: intp(14)}, []AnomalyCode{AnomalyLowBattery}, nil},
+		{"battery 15: the gap", DeviceState{BatteryPct: intp(15)}, nil, nil},
+		{"battery 19: the gap", DeviceState{BatteryPct: intp(19)}, nil, nil},
+		{"battery 20", DeviceState{BatteryPct: intp(20)}, nil, []AnomalyCode{AnomalyLowBattery}},
+		{"battery 100", DeviceState{BatteryPct: intp(100)}, nil, []AnomalyCode{AnomalyLowBattery}},
+		{"only rssi", DeviceState{RSSI: intp(-140)}, nil, nil},
+		{"error codes", DeviceState{ErrorCodes: codesp("E07")}, []AnomalyCode{AnomalyDeviceError}, nil},
+		{"empty error list", DeviceState{ErrorCodes: codesp()}, nil, []AnomalyCode{AnomalyDeviceError}},
+		{"both open", DeviceState{BatteryPct: intp(3), ErrorCodes: codesp("E1", "E2")},
+			[]AnomalyCode{AnomalyLowBattery, AnomalyDeviceError}, nil},
+		{"one opens, one resolves", DeviceState{BatteryPct: intp(80), ErrorCodes: codesp("E1")},
+			[]AnomalyCode{AnomalyDeviceError}, []AnomalyCode{AnomalyLowBattery}},
+	}
+	for _, tt := range tests {
+		open, resolve := StateRules(tt.state)
+		if !slices.Equal(open, tt.open) || !slices.Equal(resolve, tt.resolve) {
+			t.Errorf("%s: open %v, resolve %v; want %v, %v", tt.name, open, resolve, tt.open, tt.resolve)
+		}
+	}
+}
+
+func TestStateDetails(t *testing.T) {
+	s := DeviceState{BatteryPct: intp(9), ErrorCodes: codesp("E07")}
+	if got := StateDetails(AnomalyLowBattery, s); !reflect.DeepEqual(got, map[string]any{"battery_pct": 9}) {
+		t.Errorf("low_battery details %v", got)
+	}
+	got := StateDetails(AnomalyDeviceError, s)
+	if !reflect.DeepEqual(got, map[string]any{"error_codes": []string{"E07"}}) {
+		t.Errorf("device_error details %v", got)
+	}
+	(*s.ErrorCodes)[0] = "changed"
+	if got["error_codes"].([]string)[0] != "E07" {
+		t.Error("details must not share the codes slice")
+	}
+	if got := StateDetails(AnomalyDecrease, s); got == nil || len(got) != 0 {
+		t.Errorf("other code: %v, want an empty non-nil map", got)
+	}
+}
+
+func TestMergeState(t *testing.T) {
+	stored := &DeviceState{BatteryPct: intp(80), RSSI: intp(-100), ErrorCodes: codesp("E1")}
+	tests := []struct {
+		name string
+		prev *DeviceState
+		next DeviceState
+		want *DeviceState
+	}{
+		{"nothing over nothing", nil, DeviceState{}, nil},
+		{"nil fields keep the stored ones", stored, DeviceState{RSSI: intp(-90)},
+			&DeviceState{BatteryPct: intp(80), RSSI: intp(-90), ErrorCodes: codesp("E1")}},
+		{"an empty error list clears the codes", stored, DeviceState{ErrorCodes: codesp()},
+			&DeviceState{BatteryPct: intp(80), RSSI: intp(-100), ErrorCodes: codesp()}},
+		{"0 % is a value, not absence", stored, DeviceState{BatteryPct: intp(0)},
+			&DeviceState{BatteryPct: intp(0), RSSI: intp(-100), ErrorCodes: codesp("E1")}},
+		{"first state", nil, DeviceState{BatteryPct: intp(50)}, &DeviceState{BatteryPct: intp(50)}},
+	}
+	for _, tt := range tests {
+		if got := MergeState(tt.prev, tt.next); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s: %+v, want %+v", tt.name, got, tt.want)
+		}
+	}
+	if *stored.RSSI != -100 {
+		t.Error("MergeState changed the stored state")
+	}
+}
+
+func TestReportedAt(t *testing.T) {
+	b, _, err := ValidateBatch(BatchRequest{BatchID: "b", Items: []ItemRequest{
+		{DeviceSerial: "A", Model: "M", Readings: []ReadingRequest{
+			{MeasuredAt: now.Add(-3 * time.Hour), Value: "1"},
+			{MeasuredAt: now.Add(time.Hour), Value: "3"}, // future_ts: left out
+			{MeasuredAt: now.Add(-time.Hour), Value: "2"},
+		}},
+		{DeviceSerial: "B", Model: "M", DeviceStatus: &DeviceState{BatteryPct: intp(50)}},
+	}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ReportedAt(b.Items[0], now); !got.Equal(now.Add(-time.Hour)) {
+		t.Errorf("with readings: %v, want the latest accepted one", got)
+	}
+	received := now.Add(123456789 * time.Nanosecond)
+	if got := ReportedAt(b.Items[1], received); !got.Equal(received.Truncate(time.Microsecond)) || got.Location() != time.UTC {
+		t.Errorf("without readings: %v, want the receiving time in UTC, in microseconds", got)
+	}
+}
+
+func TestFirstDecrease(t *testing.T) {
+	rs := []Reading{
+		{MeasuredAt: now, Value: 100},
+		{MeasuredAt: now.Add(time.Hour), Value: 90, IsDecrease: true},
+		{MeasuredAt: now.Add(2 * time.Hour), Value: 91, IsDecrease: true},
+	}
+	if r, ok := FirstDecrease(rs); !ok || r.Value != 90 {
+		t.Errorf("FirstDecrease = %v, %v; want 90", r, ok)
+	}
+	if _, ok := FirstDecrease(rs[:1]); ok {
+		t.Error("no flagged reading, but found one")
+	}
+}
+
+func TestClosesNoData(t *testing.T) {
+	old := Reading{MeasuredAt: now.Add(-NoDataAfter)}
+	fresh := Reading{MeasuredAt: now.Add(-NoDataAfter + time.Second)}
+	switch {
+	case ClosesNoData(nil, now):
+		t.Error("no readings closed no_data")
+	case ClosesNoData([]Reading{old}, now):
+		t.Error("a reading exactly 48 h old closed no_data")
+	case !ClosesNoData([]Reading{old, fresh}, now):
+		t.Error("a reading younger than 48 h did not close no_data")
+	}
+}

@@ -146,7 +146,7 @@ func ValidateBatch(req BatchRequest, now time.Time) (Batch, []Rejected, error) {
 
 		if it.DeviceStatus != nil {
 			state, bad := checkState(*it.DeviceStatus)
-			item.State = mergeState(item.State, state)
+			item.State = MergeState(item.State, state)
 			if bad {
 				rejected = append(rejected, Rejected{it.DeviceSerial, StatusIndex, ReasonInvalidStatus})
 			}
@@ -229,8 +229,9 @@ func validErrorCodes(codes []string) bool {
 	return true
 }
 
-// mergeState lays the set fields of next over prev; nil if nothing is set.
-func mergeState(prev *DeviceState, next DeviceState) *DeviceState {
+// MergeState lays the set fields of next over prev: a field not sent keeps
+// its value, an empty error list replaces the codes. Nil if nothing is set.
+func MergeState(prev *DeviceState, next DeviceState) *DeviceState {
 	var m DeviceState
 	if prev != nil {
 		m = *prev
