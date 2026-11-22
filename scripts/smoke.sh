@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Smoke test of a running stand: admin login, customer registration, role
 # checks, meter type catalogue (L1); gateways and batches of readings (L2);
-# heartbeat, gateway status and the status page (L4).
+# heartbeat, gateway status and the status page (L4); device approval,
+# readings and consumption (L5).
 # Exits non-zero on the first failure.
 #
 #   set -a; . ./.env; set +a        # ADMIN_LOGIN, ADMIN_PASSWORD, KEY
@@ -16,8 +17,9 @@
 # X-Gateway-Key headers go through files in a private temp directory; jq
 # and python3 read secrets from the environment. Each run registers a new
 # customer (random password), adds one subtype (smoke_<time>) to "gas",
-# creates a gateway smoke-<time> and a pending device SMOKE-<time>; the
-# gateway's heartbeat makes it "online" on the status page for 30 s.
+# creates a gateway smoke-<time> and a device SMOKE-<time>, approved for the
+# customer and holding one reading, and a second customer smoke-<time>-b;
+# the gateway's heartbeat makes it "online" on the status page for 30 s.
 set -euo pipefail
 
 BASE_URL=${BASE_URL:-http://localhost:8080}
@@ -160,13 +162,14 @@ signed() {
 	if [ -n "$got" ] && [ "$got" = "$(sign "$tmp/body")" ]; then ok "answer is signed"; else fail "answer signature: got '$got'"; fi
 }
 
-# batch ID — one new device with its state and one reading an hour ago.
+# batch ID [VALUE [AGE_S]] — the smoke device with its state and one
+# reading (default "1.000" an hour ago).
 batch() {
-	jq -n --arg id "$1" --arg serial "SMOKE-$run_id" '{
+	jq -n --arg id "$1" --arg serial "SMOKE-$run_id" --arg v "${2:-1.000}" --argjson age "${3:-3600}" '{
 		batch_id: $id,
 		items: [{device_serial: $serial, model: "Smoke-1",
 			device_status: {battery_pct: 90, rssi: -100, error_codes: []},
-			readings: [{measured_at: (now - 3600 | floor | todate), value: "1.000"}]}]
+			readings: [{measured_at: (now - $age | floor | todate), value: $v}]}]
 	}' >"$tmp/batch"
 }
 
@@ -281,5 +284,96 @@ fi
 call GET /
 expect 200 "GET / (status page, no token)"
 if grep -q "smoke-$run_id" "$tmp/body"; then ok "status page lists gateway smoke-$run_id"; else fail "gateway smoke-$run_id is not on the page"; fi
+
+# --- L5: devices, readings, consumption ------------------------------------
+
+call GET /api/devices "$customer"
+expect 200 "customer lists devices"
+if jq -e 'length == 0' "$tmp/body" >/dev/null; then ok "customer has no devices yet"; else fail "customer sees devices before approval"; fi
+
+call GET '/api/devices?status=pending' "$admin"
+expect 200 "admin lists pending devices"
+dev_id=$(jq -er --arg serial "SMOKE-$run_id" '.[] | select(.serial == $serial) | .id' "$tmp/body") ||
+	fail "device SMOKE-$run_id is not pending"
+ok "device SMOKE-$run_id is pending (id $dev_id)"
+
+approve_req() {
+	jq -n --arg o "$CUSTOMER_LOGIN" --arg v "$1" \
+		'{subtype_code: "cold_water", owner_login: $o, address: "Smoke test", initial_value: $v}' >"$tmp/req"
+}
+approve_req 0.5
+call POST "/api/admin/devices/$dev_id/approve" "$customer"
+expect 403 "customer approves a device"
+
+jq -n '{subtype_code: "cold_water", owner_login: "nobody-here", address: "Smoke test", initial_value: "0"}' >"$tmp/req"
+call POST "/api/admin/devices/$dev_id/approve" "$admin"
+expect 422 "approve for an unknown owner"
+
+approve_req 0.5
+call POST "/api/admin/devices/$dev_id/approve" "$admin"
+expect 200 "admin approves SMOKE-$run_id for $CUSTOMER_LOGIN"
+if jq -e --arg o "$CUSTOMER_LOGIN" '.status == "active" and .owner_login == $o and .initial_value == "0.500" and .unit == "m3"' "$tmp/body" >/dev/null; then
+	ok "device is active with owner, unit and initial value"
+else
+	fail "unexpected approved device"
+fi
+
+approve_req 0.5
+call POST "/api/admin/devices/$dev_id/approve" "$admin"
+expect 409 "approve the same device again"
+
+batch "smoke-$run_id-3" 2.000 1800
+gw_send ok
+expect 200 "batch of the approved device"
+if jq -e '.accepted == 1 and .rejected == []' "$tmp/body" >/dev/null; then ok "reading accepted"; else fail "reading not accepted"; fi
+
+call GET /api/devices "$customer"
+expect 200 "customer lists devices after approval"
+if jq -e --arg serial "SMOKE-$run_id" 'length == 1 and .[0].serial == $serial and (.[0] | has("owner_login") | not)' "$tmp/body" >/dev/null; then
+	ok "customer sees the device, without owner_login"
+else
+	fail "customer's device list is wrong"
+fi
+
+from=$(jq -nr 'now - 7200 | floor | todate')
+to=$(jq -nr 'now + 3600 | floor | todate')
+call GET "/api/devices/$dev_id/readings?from=$from&to=$to" "$customer"
+expect 200 "customer reads the readings"
+if jq -e 'length == 1 and .[0].value == "2.000" and .[0].is_decrease == false' "$tmp/body" >/dev/null; then
+	ok "the reading is there"
+else
+	fail "unexpected readings"
+fi
+
+# Yesterday to the day after tomorrow (UTC dates) covers today in any
+# TIMEZONE: consumption = the reading 2.000 - the initial 0.500.
+day_from=$(jq -nr 'now - 86400 | strftime("%Y-%m-%d")')
+day_to=$(jq -nr 'now + 2 * 86400 | strftime("%Y-%m-%d")')
+call GET "/api/devices/$dev_id/consumption?from=$day_from&to=$day_to&granularity=day" "$customer"
+expect 200 "customer reads the consumption by days"
+if jq -e '.unit == "m3" and (.periods | length == 3) and ([.periods[].consumption | tonumber] | add == 1.5)' "$tmp/body" >/dev/null; then
+	ok "consumption over 3 days is 1.500"
+else
+	fail "unexpected consumption"
+fi
+
+OTHER_LOGIN="smoke-$run_id-b"
+export OTHER_LOGIN
+jq -n '{login: env.OTHER_LOGIN, password: env.CUSTOMER_PASSWORD}' >"$tmp/req"
+call POST /api/user/register
+expect 200 "register a second customer $OTHER_LOGIN"
+other=$(token)
+call GET "/api/devices/$dev_id/readings?from=$from&to=$to" "$other"
+expect 404 "another customer reads the device"
+
+call POST "/api/admin/devices/$dev_id/block" "$admin"
+expect 200 "block the device"
+batch "smoke-$run_id-4" 2.500 900
+gw_send ok
+expect 200 "batch of the blocked device"
+if jq -e '.accepted == 0 and .rejected[0].reason == "device_blocked"' "$tmp/body" >/dev/null; then ok "reading refused: device_blocked"; else fail "a blocked device's reading was not refused"; fi
+
+call POST "/api/admin/devices/$dev_id/unblock" "$admin"
+expect 200 "unblock the device"
 
 echo "all $pass checks passed"

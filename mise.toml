@@ -116,6 +116,13 @@ set -a; . ./.env; set +a
 scripts/gateway-keys.sh
 '''
 
+[tasks.approve-devices]
+description = "Demo: approve all pending devices for the customer demo (reads ADMIN_*, DEMO_PASSWORD from .env)"
+run = '''
+set -a; . ./.env; set +a
+scripts/approve-devices.sh
+'''
+
 [tasks.logs]
 description = "Follow the logs of the Docker services (e.g. mise run logs gateway-1)"
 run = "docker compose logs -f --tail=50"
