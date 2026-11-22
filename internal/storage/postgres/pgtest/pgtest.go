@@ -1,5 +1,5 @@
 // Package pgtest starts a throwaway PostgreSQL for integration tests of the
-// packages above storage (httpapi, service). It needs Docker; callers keep
+// packages above storage (httpapi, service, cmd/server). It needs Docker; callers keep
 // their tests behind the "integration" build tag.
 //
 // Tests inside package postgres cannot use it (import cycle) and keep their
@@ -21,7 +21,22 @@ import (
 func Start(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx := t.Context()
+	pool, err := postgres.Open(ctx, DSN(t))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := postgres.Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return pool
+}
 
+// DSN runs an empty PostgreSQL 16 (no migrations) and returns its DSN, for
+// tests that start the whole server. The container is removed with the test.
+func DSN(t *testing.T) string {
+	t.Helper()
+	ctx := t.Context()
 	ctr, err := tcpostgres.Run(ctx, "postgres:16-alpine",
 		tcpostgres.WithDatabase("meters"),
 		tcpostgres.BasicWaitStrategies(),
@@ -34,13 +49,5 @@ func Start(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatalf("connection string: %v", err)
 	}
-	pool, err := postgres.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	if _, err := postgres.Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	return pool
+	return dsn
 }
