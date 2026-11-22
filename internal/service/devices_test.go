@@ -20,6 +20,8 @@ type devicesWorld struct {
 	ingest     *Ingest
 	repo       storage.DeviceRepository
 	readings   *memory.Readings
+	users      *memory.Users
+	types      *memory.MeterTypes
 	alice, bob int64
 }
 
@@ -41,7 +43,7 @@ func newDevicesWorld(t *testing.T, loc *time.Location) devicesWorld {
 	}
 	repo := memory.NewDevices(readings, users, types)
 	return devicesWorld{s: NewDevices(repo, loc), ingest: NewIngest(readings), repo: repo, readings: readings,
-		alice: user("alice"), bob: user("bob")}
+		users: users, types: types, alice: user("alice"), bob: user("bob")}
 }
 
 // send ingests readings of serial; the result is returned unchecked.
