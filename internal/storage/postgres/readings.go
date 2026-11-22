@@ -56,6 +56,7 @@ func (r *Readings) ingestTx(ctx context.Context, gatewayID int64, b domain.Batch
 		return domain.BatchResult{}, false, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	now := time.Now().UTC()
 
 	// 1. Claim the batch first. A parallel request with the same batch_id
 	// waits here on the unique key and, after the first commits, inserts
@@ -128,10 +129,12 @@ func (r *Readings) ingestTx(ctx context.Context, gatewayID int64, b domain.Batch
 	// 5. Classify and insert.
 	res := domain.BatchResult{}
 	var ins insertRows
+	var changes []domain.AnomalyChange
 	for _, a := range active {
 		accepted, dups := domain.Classify(*a.device.InitialValue, a.before, a.stored, a.incoming)
 		res.Duplicates += dups
 		ins.add(a.device.ID, accepted)
+		changes = append(changes, domain.ReadingChanges(a.device.ID, accepted, now)...)
 	}
 	if n := len(ins.deviceIDs); n > 0 {
 		tag, err := tx.Exec(ctx,
@@ -151,7 +154,17 @@ func (r *Readings) ingestTx(ctx context.Context, gatewayID int64, b domain.Batch
 	}
 	res.Rejected = domain.SortRejected(b, rejected)
 
-	// 6. Store the answer for replays and commit.
+	// 6. Device states and anomalies (spec п. 6.1, 8.1); the devices are
+	// still locked, so reading the stored states first is race-free.
+	stateChanges, err := saveStates(ctx, tx, gatewayID, b, devices, now)
+	if err != nil {
+		return domain.BatchResult{}, false, err
+	}
+	if err := applyChanges(ctx, tx, append(changes, stateChanges...), now); err != nil {
+		return domain.BatchResult{}, false, err
+	}
+
+	// 7. Store the answer for replays and commit.
 	body, err := json.Marshal(res)
 	if err != nil {
 		return domain.BatchResult{}, false, fmt.Errorf("encode result: %w", err)
@@ -309,4 +322,144 @@ func (r *insertRows) add(deviceID int64, readings []domain.Reading) {
 		r.values = append(r.values, rd.Value.String())
 		r.flags = append(r.flags, rd.IsDecrease)
 	}
+}
+
+// saveStates stores the device_status of every item that carries one, for
+// devices in any status, unless the stored state is as new or newer. It
+// returns the anomaly decisions of the accepted states of active devices.
+func saveStates(ctx context.Context, tx pgx.Tx, gatewayID int64, b domain.Batch, devices map[string]lockedDevice,
+	now time.Time) ([]domain.AnomalyChange, error) {
+	var items []domain.BatchItem
+	var ids []int64
+	for _, it := range b.Items {
+		if it.State != nil {
+			items = append(items, it)
+			ids = append(ids, devices[it.Serial].ID)
+		}
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	stored, err := loadStates(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		upIDs         []int64
+		battery, rssi []*int
+		codes         []string // JSON arrays
+		reported      []time.Time
+		changes       []domain.AnomalyChange
+	)
+	for i, it := range items {
+		at := domain.ReportedAt(it, now)
+		var prev *domain.DeviceStateRecord
+		if rec, ok := stored[ids[i]]; ok {
+			prev = &rec
+		}
+		merged, ok := domain.AcceptState(prev, *it.State, at)
+		if !ok {
+			continue
+		}
+		list, err := json.Marshal(*merged.ErrorCodes)
+		if err != nil {
+			return nil, fmt.Errorf("encode error codes: %w", err)
+		}
+		upIDs, battery, rssi = append(upIDs, ids[i]), append(battery, merged.BatteryPct), append(rssi, merged.RSSI)
+		codes, reported = append(codes, string(list)), append(reported, at)
+		if devices[it.Serial].Status == domain.DeviceActive { // rules only for active devices (spec п. 8.1)
+			changes = append(changes, domain.StateChanges(ids[i], *it.State, at)...)
+		}
+	}
+	if len(upIDs) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO device_status (device_id, battery_pct, rssi, error_codes, gateway_id, reported_at, updated_at)
+		 SELECT u.id, u.battery, u.rssi, ARRAY(SELECT jsonb_array_elements_text(u.codes::jsonb)), $6, u.reported_at, $7
+		 FROM unnest($1::bigint[], $2::smallint[], $3::smallint[], $4::text[], $5::timestamptz[])
+		   AS u(id, battery, rssi, codes, reported_at)
+		 ON CONFLICT (device_id) DO UPDATE SET
+		     battery_pct = EXCLUDED.battery_pct, rssi = EXCLUDED.rssi, error_codes = EXCLUDED.error_codes,
+		     gateway_id = EXCLUDED.gateway_id, reported_at = EXCLUDED.reported_at, updated_at = EXCLUDED.updated_at`,
+		upIDs, battery, rssi, codes, reported, gatewayID, now); err != nil {
+		return nil, fmt.Errorf("save device states: %w", err)
+	}
+	return changes, nil
+}
+
+// loadStates reads the stored states of the devices.
+func loadStates(ctx context.Context, tx pgx.Tx, ids []int64) (map[int64]domain.DeviceStateRecord, error) {
+	rows, err := tx.Query(ctx,
+		`SELECT device_id, battery_pct, rssi, error_codes, reported_at, updated_at
+		 FROM device_status WHERE device_id = ANY($1)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("load device states: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[int64]domain.DeviceStateRecord, len(ids))
+	for rows.Next() {
+		var (
+			id    int64
+			rec   domain.DeviceStateRecord
+			codes []string
+		)
+		if err := rows.Scan(&id, &rec.BatteryPct, &rec.RSSI, &codes, &rec.ReportedAt, &rec.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("load device states: %w", err)
+		}
+		if codes == nil {
+			codes = []string{}
+		}
+		rec.ErrorCodes = &codes
+		out[id] = rec
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load device states: %w", err)
+	}
+	return out, nil
+}
+
+// applyChanges opens and resolves anomalies. The partial unique index on
+// open anomalies makes a second open of the same code a no-op, also against
+// a parallel batch.
+func applyChanges(ctx context.Context, tx pgx.Tx, changes []domain.AnomalyChange, now time.Time) error {
+	var (
+		openIDs, resolveIDs     []int64
+		openCodes, resolveCodes []string
+		started                 []time.Time
+		details                 []string
+	)
+	for _, c := range changes {
+		if !c.Open {
+			resolveIDs, resolveCodes = append(resolveIDs, c.DeviceID), append(resolveCodes, string(c.Code))
+			continue
+		}
+		d, err := json.Marshal(c.Details)
+		if err != nil {
+			return fmt.Errorf("encode anomaly details: %w", err)
+		}
+		openIDs, openCodes = append(openIDs, c.DeviceID), append(openCodes, string(c.Code))
+		started, details = append(started, c.StartedAt), append(details, string(d))
+	}
+	if len(openIDs) > 0 {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO anomalies (device_id, code, started_at, details)
+			 SELECT u.id, u.code, u.started_at, u.details::jsonb
+			 FROM unnest($1::bigint[], $2::text[], $3::timestamptz[], $4::text[]) AS u(id, code, started_at, details)
+			 ON CONFLICT (device_id, code) WHERE status = 'open' DO NOTHING`,
+			openIDs, openCodes, started, details); err != nil {
+			return fmt.Errorf("open anomalies: %w", err)
+		}
+	}
+	if len(resolveIDs) > 0 {
+		if _, err := tx.Exec(ctx,
+			`UPDATE anomalies a SET status = 'resolved', resolved_at = $3
+			 FROM unnest($1::bigint[], $2::text[]) AS u(id, code)
+			 WHERE a.device_id = u.id AND a.code = u.code AND a.status = 'open'`,
+			resolveIDs, resolveCodes, now); err != nil {
+			return fmt.Errorf("resolve anomalies: %w", err)
+		}
+	}
+	return nil
 }

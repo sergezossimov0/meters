@@ -47,15 +47,15 @@ func TestStateRules(t *testing.T) {
 
 func TestStateDetails(t *testing.T) {
 	s := DeviceState{BatteryPct: intp(9), ErrorCodes: codesp("E07")}
-	if got := StateDetails(AnomalyLowBattery, s); !reflect.DeepEqual(got, map[string]any{"battery_pct": 9}) {
+	if got := StateDetails(AnomalyLowBattery, s); !reflect.DeepEqual(got, map[string]any{"battery_pct": 9.0}) {
 		t.Errorf("low_battery details %v", got)
 	}
 	got := StateDetails(AnomalyDeviceError, s)
-	if !reflect.DeepEqual(got, map[string]any{"error_codes": []string{"E07"}}) {
+	if !reflect.DeepEqual(got, map[string]any{"error_codes": []any{"E07"}}) {
 		t.Errorf("device_error details %v", got)
 	}
 	(*s.ErrorCodes)[0] = "changed"
-	if got["error_codes"].([]string)[0] != "E07" {
+	if got["error_codes"].([]any)[0] != "E07" {
 		t.Error("details must not share the codes slice")
 	}
 	if got := StateDetails(AnomalyDecrease, s); got == nil || len(got) != 0 {
@@ -135,5 +135,62 @@ func TestClosesNoData(t *testing.T) {
 		t.Error("a reading exactly 48 h old closed no_data")
 	case !ClosesNoData([]Reading{old, fresh}, now):
 		t.Error("a reading younger than 48 h did not close no_data")
+	}
+}
+
+func TestReadingChanges(t *testing.T) {
+	fresh := now.Add(-time.Hour)
+	got := ReadingChanges(7, []Reading{
+		{MeasuredAt: fresh, Value: 90, IsDecrease: true},
+		{MeasuredAt: fresh.Add(time.Minute), Value: 80, IsDecrease: true},
+	}, now)
+	want := []AnomalyChange{
+		{DeviceID: 7, Code: AnomalyDecrease, Open: true, StartedAt: fresh,
+			Details: map[string]any{"measured_at": fresh.Format(time.RFC3339Nano), "value": "0.090"}},
+		{DeviceID: 7, Code: AnomalyNoData},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ReadingChanges = %+v\n want %+v", got, want)
+	}
+	old := []Reading{{MeasuredAt: now.Add(-50 * time.Hour), Value: 1}}
+	if got := ReadingChanges(7, old, now); len(got) != 0 {
+		t.Errorf("an old unflagged reading: %+v, want nothing", got)
+	}
+}
+
+func TestStateChanges(t *testing.T) {
+	at := now.Add(-time.Hour)
+	got := StateChanges(7, DeviceState{BatteryPct: intp(10), ErrorCodes: codesp()}, at)
+	want := []AnomalyChange{
+		{DeviceID: 7, Code: AnomalyLowBattery, Open: true, StartedAt: at, Details: map[string]any{"battery_pct": 10.0}},
+		{DeviceID: 7, Code: AnomalyDeviceError},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("StateChanges = %+v\n want %+v", got, want)
+	}
+}
+
+func TestAcceptState(t *testing.T) {
+	stored := &DeviceStateRecord{DeviceState: DeviceState{BatteryPct: intp(80), ErrorCodes: codesp("E1")}, ReportedAt: now}
+	tests := []struct {
+		name   string
+		stored *DeviceStateRecord
+		in     DeviceState
+		at     time.Time
+		want   *DeviceState // nil: not accepted
+	}{
+		{"first state: no error list means none", nil, DeviceState{RSSI: intp(-90)}, now,
+			&DeviceState{RSSI: intp(-90), ErrorCodes: codesp()}},
+		{"later state merges", stored, DeviceState{RSSI: intp(-90)}, now.Add(time.Second),
+			&DeviceState{BatteryPct: intp(80), RSSI: intp(-90), ErrorCodes: codesp("E1")}},
+		{"same moment is not newer", stored, DeviceState{BatteryPct: intp(10)}, now, nil},
+		{"earlier state is dropped", stored, DeviceState{BatteryPct: intp(10)}, now.Add(-time.Hour), nil},
+		{"nothing to store", nil, DeviceState{}, now, nil},
+	}
+	for _, tt := range tests {
+		got, ok := AcceptState(tt.stored, tt.in, tt.at)
+		if ok != (tt.want != nil) || (ok && !reflect.DeepEqual(got, *tt.want)) {
+			t.Errorf("%s: %+v, %v; want %+v", tt.name, got, ok, tt.want)
+		}
 	}
 }

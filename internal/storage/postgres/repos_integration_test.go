@@ -5,6 +5,7 @@ package postgres
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -195,4 +196,56 @@ func TestOverview_Contract(t *testing.T) {
 			Fixture:  readingsFixture{pool: pool},
 		}
 	})
+}
+
+func (f readingsFixture) State(t *testing.T, serial string) (domain.DeviceStateRecord, bool) {
+	t.Helper()
+	var (
+		rec   domain.DeviceStateRecord
+		codes []string
+	)
+	err := f.pool.QueryRow(t.Context(), `
+		SELECT s.battery_pct, s.rssi, s.error_codes, s.reported_at, s.updated_at
+		FROM device_status s JOIN devices d ON d.id = s.device_id WHERE d.serial = $1`, serial,
+	).Scan(&rec.BatteryPct, &rec.RSSI, &codes, &rec.ReportedAt, &rec.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.DeviceStateRecord{}, false
+	}
+	if err != nil {
+		t.Fatalf("State(%s): %v", serial, err)
+	}
+	if codes == nil {
+		codes = []string{}
+	}
+	rec.ErrorCodes = &codes
+	return rec, true
+}
+
+func (f readingsFixture) Anomalies(t *testing.T, serial string) []domain.Anomaly {
+	t.Helper()
+	rows, err := f.pool.Query(t.Context(), `
+		SELECT a.id, a.device_id, d.serial, a.code, a.status, a.started_at, a.resolved_at, a.details
+		FROM anomalies a JOIN devices d ON d.id = a.device_id WHERE d.serial = $1 ORDER BY a.id`, serial)
+	if err != nil {
+		t.Fatalf("Anomalies(%s): %v", serial, err)
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Anomaly, error) {
+		var a domain.Anomaly
+		err := row.Scan(&a.ID, &a.DeviceID, &a.Serial, &a.Code, &a.Status, &a.StartedAt, &a.ResolvedAt, &a.Details)
+		return a, err
+	})
+	if err != nil {
+		t.Fatalf("Anomalies(%s): %v", serial, err)
+	}
+	return out
+}
+
+func (f readingsFixture) OpenAnomaly(t *testing.T, serial string, code domain.AnomalyCode, startedAt time.Time) {
+	t.Helper()
+	tag, err := f.pool.Exec(t.Context(), `
+		INSERT INTO anomalies (device_id, code, started_at)
+		SELECT id, $2, $3 FROM devices WHERE serial = $1`, serial, code, startedAt)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("OpenAnomaly(%s): %v, %d rows", serial, err, tag.RowsAffected())
+	}
 }

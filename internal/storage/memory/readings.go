@@ -14,15 +14,22 @@ import (
 var _ storage.ReadingRepository = (*Readings)(nil)
 
 // Readings is an in-memory storage.ReadingRepository holding devices,
-// readings and processed batches. One mutex makes every batch atomic and
-// serial, which is what row locks give in PostgreSQL.
+// readings, their states, anomalies and processed batches. One mutex makes
+// every batch atomic and serial, which is what row locks give in PostgreSQL.
 type Readings struct {
-	mu       sync.Mutex
-	devices  map[string]*domain.Device  // by serial
-	readings map[int64][]domain.Reading // by device ID, sorted by MeasuredAt
-	batches  map[batchKey]domain.BatchResult
-	received []time.Time // when each stored reading arrived, for Overview
-	nextID   int64
+	mu        sync.Mutex
+	devices   map[string]*domain.Device  // by serial
+	readings  map[int64][]domain.Reading // by device ID, sorted by MeasuredAt
+	states    map[int64]domain.DeviceStateRecord
+	anomalies []domain.Anomaly // by ID, IDs from 1
+	batches   map[batchKey]batchRecord
+	received  []time.Time // when each stored reading arrived, for Overview
+	nextID    int64
+}
+
+type batchRecord struct {
+	result  domain.BatchResult
+	created time.Time
 }
 
 type batchKey struct {
@@ -35,7 +42,8 @@ func NewReadings() *Readings {
 	return &Readings{
 		devices:  map[string]*domain.Device{},
 		readings: map[int64][]domain.Reading{},
-		batches:  map[batchKey]domain.BatchResult{},
+		states:   map[int64]domain.DeviceStateRecord{},
+		batches:  map[batchKey]batchRecord{},
 	}
 }
 
@@ -45,9 +53,10 @@ func (r *Readings) IngestBatch(_ context.Context, gatewayID int64, b domain.Batc
 	defer r.mu.Unlock()
 
 	key := batchKey{gatewayID, b.ID}
-	if res, ok := r.batches[key]; ok {
-		return cloneResult(res), true, nil
+	if rec, ok := r.batches[key]; ok {
+		return cloneResult(rec.result), true, nil
 	}
+	now := time.Now().UTC()
 
 	res := domain.BatchResult{}
 	rejected = slices.Clone(rejected)
@@ -57,6 +66,12 @@ func (r *Readings) IngestBatch(_ context.Context, gatewayID int64, b domain.Batc
 		rows []domain.Reading
 	}
 	var writes []pending
+	var changes []domain.AnomalyChange
+	type stateWrite struct {
+		device *domain.Device
+		item   domain.BatchItem
+	}
+	var states []stateWrite
 	var created []*domain.Device
 	nextID := r.nextID
 	for _, it := range b.Items {
@@ -66,6 +81,9 @@ func (r *Readings) IngestBatch(_ context.Context, gatewayID int64, b domain.Batc
 			d = &domain.Device{ID: nextID, Serial: it.Serial, Model: it.Model, Status: domain.DevicePending,
 				GatewayID: gatewayID, CreatedAt: time.Now().UTC()}
 			created = append(created, d)
+		}
+		if it.State != nil {
+			states = append(states, stateWrite{d, it}) // whatever the status (spec п. 5)
 		}
 		if len(it.Readings) == 0 {
 			continue
@@ -97,10 +115,10 @@ func (r *Readings) IngestBatch(_ context.Context, gatewayID int64, b domain.Batc
 		res.Accepted += len(accepted)
 		res.Duplicates += dups
 		writes = append(writes, pending{d.ID, accepted})
+		changes = append(changes, domain.ReadingChanges(d.ID, accepted, now)...)
 	}
 
 	// Commit.
-	now := time.Now().UTC()
 	r.nextID = nextID
 	for _, d := range created {
 		r.devices[d.Serial] = d
@@ -113,9 +131,89 @@ func (r *Readings) IngestBatch(_ context.Context, gatewayID int64, b domain.Batc
 			r.received = append(r.received, now)
 		}
 	}
+	for _, w := range states {
+		at := domain.ReportedAt(w.item, now)
+		var stored *domain.DeviceStateRecord
+		if rec, ok := r.states[w.device.ID]; ok {
+			stored = &rec
+		}
+		merged, ok := domain.AcceptState(stored, *w.item.State, at)
+		if !ok {
+			continue
+		}
+		r.states[w.device.ID] = domain.DeviceStateRecord{DeviceState: merged, ReportedAt: at, UpdatedAt: now}
+		if w.device.Status == domain.DeviceActive { // rules only for active devices (spec п. 8.1)
+			changes = append(changes, domain.StateChanges(w.device.ID, *w.item.State, at)...)
+		}
+	}
+	r.applyChanges(changes, now)
 	res.Rejected = domain.SortRejected(b, rejected)
-	r.batches[key] = cloneResult(res)
+	r.batches[key] = batchRecord{result: cloneResult(res), created: now}
 	return res, false, nil
+}
+
+// applyChanges opens and resolves anomalies; the caller holds r.mu. An open
+// anomaly with the same device and code makes Open a no-op, as the unique
+// index on open anomalies does in PostgreSQL.
+func (r *Readings) applyChanges(changes []domain.AnomalyChange, now time.Time) {
+	for _, c := range changes {
+		i := slices.IndexFunc(r.anomalies, func(a domain.Anomaly) bool {
+			return a.DeviceID == c.DeviceID && a.Code == c.Code && a.Status == domain.AnomalyOpen
+		})
+		switch {
+		case c.Open && i < 0:
+			r.anomalies = append(r.anomalies, domain.Anomaly{ID: int64(len(r.anomalies) + 1), DeviceID: c.DeviceID,
+				Code: c.Code, Status: domain.AnomalyOpen, StartedAt: c.StartedAt, Details: c.Details})
+		case !c.Open && i >= 0:
+			at := now
+			r.anomalies[i].Status, r.anomalies[i].ResolvedAt = domain.AnomalyResolved, &at
+		}
+	}
+}
+
+// State returns the stored state of the device with this serial. For tests.
+func (r *Readings) State(serial string) (domain.DeviceStateRecord, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.devices[serial]
+	if !ok {
+		return domain.DeviceStateRecord{}, false
+	}
+	rec, ok := r.states[d.ID]
+	return rec, ok
+}
+
+// DeviceAnomalies returns the anomalies of the device with this serial by
+// ID. For tests.
+func (r *Readings) DeviceAnomalies(serial string) []domain.Anomaly {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.devices[serial]
+	if !ok {
+		return nil
+	}
+	var out []domain.Anomaly
+	for _, a := range r.anomalies {
+		if a.DeviceID == d.ID {
+			a.Serial = d.Serial
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// OpenAnomaly opens an anomaly of the device with this serial, as the worker
+// would. For tests.
+func (r *Readings) OpenAnomaly(serial string, code domain.AnomalyCode, startedAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.devices[serial]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	r.applyChanges([]domain.AnomalyChange{{DeviceID: d.ID, Code: code, Open: true, StartedAt: startedAt,
+		Details: map[string]any{}}}, time.Now().UTC())
+	return nil
 }
 
 func cloneResult(res domain.BatchResult) domain.BatchResult {

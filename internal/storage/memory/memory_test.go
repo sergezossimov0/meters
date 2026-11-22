@@ -2,6 +2,7 @@ package memory
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sergezossimov0/meters/internal/domain"
 
@@ -41,6 +42,21 @@ func (f *readingsFixture) Device(_ *testing.T, serial string) (domain.Device, bo
 
 func (f *readingsFixture) StoredReadings(_ *testing.T, serial string) []domain.Reading {
 	return f.r.StoredReadings(serial)
+}
+
+func (f *readingsFixture) State(_ *testing.T, serial string) (domain.DeviceStateRecord, bool) {
+	return f.r.State(serial)
+}
+
+func (f *readingsFixture) Anomalies(_ *testing.T, serial string) []domain.Anomaly {
+	return f.r.DeviceAnomalies(serial)
+}
+
+func (f *readingsFixture) OpenAnomaly(t *testing.T, serial string, code domain.AnomalyCode, startedAt time.Time) {
+	t.Helper()
+	if err := f.r.OpenAnomaly(serial, code, startedAt); err != nil {
+		t.Fatalf("OpenAnomaly(%s): %v", serial, err)
+	}
 }
 
 func TestReadings(t *testing.T) {

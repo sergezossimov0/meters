@@ -1,9 +1,6 @@
 package domain
 
-import (
-	"slices"
-	"time"
-)
+import "time"
 
 // AnomalyCode names a rule of spec п. 8.1.
 type AnomalyCode string
@@ -87,12 +84,18 @@ func StateRules(s DeviceState) (open, resolve []AnomalyCode) {
 }
 
 // StateDetails is what the open anomaly records about the state that opened it.
+// Values are what JSON gives back (float64, []any), so stored and fresh
+// details compare equal.
 func StateDetails(code AnomalyCode, s DeviceState) map[string]any {
 	switch {
 	case code == AnomalyLowBattery && s.BatteryPct != nil:
-		return map[string]any{"battery_pct": *s.BatteryPct}
+		return map[string]any{"battery_pct": float64(*s.BatteryPct)}
 	case code == AnomalyDeviceError && s.ErrorCodes != nil:
-		return map[string]any{"error_codes": slices.Clone(*s.ErrorCodes)}
+		codes := make([]any, 0, len(*s.ErrorCodes))
+		for _, c := range *s.ErrorCodes {
+			codes = append(codes, c)
+		}
+		return map[string]any{"error_codes": codes}
 	}
 	return map[string]any{}
 }
@@ -129,4 +132,67 @@ func ClosesNoData(accepted []Reading, now time.Time) bool {
 		}
 	}
 	return false
+}
+
+// AnomalyChange is one decision of ingest about an anomaly of a device: open
+// it (unless one with the code is open already) or resolve the open one.
+type AnomalyChange struct {
+	DeviceID  int64
+	Code      AnomalyCode
+	Open      bool           // false: resolve
+	StartedAt time.Time      // for Open
+	Details   map[string]any // for Open; JSON values only (strings, numbers)
+}
+
+// ReadingChanges are the decisions taken from the readings of an active
+// device accepted in one batch: the first flagged one opens decrease, a
+// fresh one resolves no_data.
+func ReadingChanges(deviceID int64, accepted []Reading, now time.Time) []AnomalyChange {
+	var out []AnomalyChange
+	if r, ok := FirstDecrease(accepted); ok {
+		out = append(out, AnomalyChange{DeviceID: deviceID, Code: AnomalyDecrease, Open: true, StartedAt: r.MeasuredAt,
+			Details: map[string]any{"measured_at": r.MeasuredAt.Format(time.RFC3339Nano), "value": r.Value.String()}})
+	}
+	if ClosesNoData(accepted, now) {
+		out = append(out, AnomalyChange{DeviceID: deviceID, Code: AnomalyNoData})
+	}
+	return out
+}
+
+// StateChanges are the decisions taken from a state of an active device
+// that has just been accepted as newer than the stored one.
+func StateChanges(deviceID int64, s DeviceState, reportedAt time.Time) []AnomalyChange {
+	open, resolve := StateRules(s)
+	out := make([]AnomalyChange, 0, len(open)+len(resolve))
+	for _, c := range open {
+		out = append(out, AnomalyChange{DeviceID: deviceID, Code: c, Open: true, StartedAt: reportedAt, Details: StateDetails(c, s)})
+	}
+	for _, c := range resolve {
+		out = append(out, AnomalyChange{DeviceID: deviceID, Code: c})
+	}
+	return out
+}
+
+// AcceptState decides whether an incoming state replaces the stored one
+// (spec п. 6.1): only a later one does, so a state sent late from a
+// gateway's buffer does not overwrite a newer one. It returns the merged
+// state to store; ok is false when nothing is to be written. The stored
+// state always has an error list, empty until codes are reported, as the
+// NOT NULL DEFAULT '{}' column keeps it.
+func AcceptState(stored *DeviceStateRecord, incoming DeviceState, reportedAt time.Time) (merged DeviceState, ok bool) {
+	var prev *DeviceState
+	if stored != nil {
+		if !reportedAt.After(stored.ReportedAt) {
+			return DeviceState{}, false
+		}
+		prev = &stored.DeviceState
+	}
+	m := MergeState(prev, incoming)
+	if m == nil {
+		return DeviceState{}, false
+	}
+	if m.ErrorCodes == nil {
+		m.ErrorCodes = &[]string{}
+	}
+	return *m, true
 }

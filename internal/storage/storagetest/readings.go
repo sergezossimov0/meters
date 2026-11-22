@@ -13,7 +13,7 @@ import (
 )
 
 // IngestFixture prepares and inspects what ReadingRepository does not expose:
-// gateways, device approval (L5) and stored rows.
+// gateways, device approval (L5), stored rows, states and anomalies (L6).
 type IngestFixture interface {
 	// NewGateway returns the id of a new gateway.
 	NewGateway(t *testing.T) int64
@@ -23,6 +23,12 @@ type IngestFixture interface {
 	Device(t *testing.T, serial string) (domain.Device, bool)
 	// StoredReadings returns the device's readings in time order.
 	StoredReadings(t *testing.T, serial string) []domain.Reading
+	// State returns the device's stored technical state.
+	State(t *testing.T, serial string) (domain.DeviceStateRecord, bool)
+	// Anomalies returns the device's anomalies by ID.
+	Anomalies(t *testing.T, serial string) []domain.Anomaly
+	// OpenAnomaly opens an anomaly as the worker would (no_data, L6).
+	OpenAnomaly(t *testing.T, serial string, code domain.AnomalyCode, startedAt time.Time)
 }
 
 // base is a whole hour two days ago: every test reading is valid "now".
@@ -280,4 +286,6 @@ func ReadingRepository(t *testing.T, newRepo func(t *testing.T) (storage.Reading
 			}
 		}
 	})
+
+	stateAndAnomalies(t, newRepo)
 }
