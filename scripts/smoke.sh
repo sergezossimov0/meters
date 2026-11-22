@@ -2,8 +2,8 @@
 # Smoke test of a running stand: admin login, customer registration, role
 # checks, meter type catalogue (L1); gateways and batches of readings (L2);
 # heartbeat, gateway status and the status page (L4); device approval,
-# readings and consumption (L5); device state and anomalies (L6).
-# Exits non-zero on the first failure.
+# readings and consumption (L5); device state and anomalies (L6); tariffs
+# and monthly bills (L7). Exits non-zero on the first failure.
 #
 #   set -a; . ./.env; set +a        # ADMIN_LOGIN, ADMIN_PASSWORD, KEY
 #   scripts/smoke.sh                # BASE_URL defaults to http://localhost:8080
@@ -20,6 +20,10 @@
 # creates a gateway smoke-<time> and a device SMOKE-<time>, approved for the
 # customer and holding one reading, and a second customer smoke-<time>-b;
 # the gateway's heartbeat makes it "online" on the status page for 30 s.
+# L7 adds a second device SMOKE-<time>-2 of the subtype smoke_<time> and a
+# tariff of that subtype from 2000-01-01: the subtype is new on each run, so
+# the bill's numbers do not depend on other tariffs of the stand. The month
+# is taken in TIMEZONE (default Asia/Almaty, as on the server).
 set -euo pipefail
 
 BASE_URL=${BASE_URL:-http://localhost:8080}
@@ -435,5 +439,112 @@ expect 200 "resolve it again"
 call GET /
 expect 200 "GET / with anomaly counters"
 if grep -q "Открытые аномалии" "$tmp/body"; then ok "status page shows open anomalies"; else fail "no anomaly block on the page"; fi
+
+# --- L7: tariffs and monthly bills ------------------------------------------
+# SMOKE-<time>-2 (subtype smoke_<time>, initial 1) gets one reading 3.500 an
+# hour ago: this month's consumption is 2.500 wherever the hour falls (the
+# reading is before the month's end; the start counts from the initial
+# value, the device being approved now). 2.500 × 10.002 = 25.005 → 25.01.
+
+month=$(TZ=${TIMEZONE:-Asia/Almaty} date +%Y-%m)
+serial2="SMOKE-$run_id-2"
+jq -n --arg id "smoke-$run_id-8" --arg serial "$serial2" '{
+	batch_id: $id,
+	items: [{device_serial: $serial, model: "Smoke-1", device_status: {"battery_pct": 90, "error_codes": []},
+		readings: [{measured_at: (now - 3600 | floor | todate), value: "3.500"}]}]
+}' >"$tmp/batch"
+gw_send ok
+expect 200 "batch of a new device $serial2"
+
+call GET '/api/devices?status=pending' "$admin"
+expect 200 "admin lists pending devices"
+dev2_id=$(jq -er --arg serial "$serial2" '.[] | select(.serial == $serial) | .id' "$tmp/body") ||
+	fail "device $serial2 is not pending"
+jq -n --arg s "$SUBTYPE_CODE" --arg o "$CUSTOMER_LOGIN" \
+	'{subtype_code: $s, owner_login: $o, address: "Smoke test", initial_value: "1"}' >"$tmp/req"
+call POST "/api/admin/devices/$dev2_id/approve" "$admin"
+expect 200 "admin approves $serial2 as $SUBTYPE_CODE"
+batch2() { # the same reading again: it was refused while pending
+	jq --arg id "$1" '.batch_id = $id' "$tmp/batch" >"$tmp/batch2" && mv "$tmp/batch2" "$tmp/batch"
+}
+batch2 "smoke-$run_id-9"
+gw_send ok
+expect 200 "the reading of $serial2 again, now accepted"
+if jq -e '.accepted == 1' "$tmp/body" >/dev/null; then ok "reading 3.500 accepted"; else fail "reading of $serial2 not accepted"; fi
+
+# line SERIAL — the line of the device in $tmp/body (a bill).
+line() { jq -c --arg serial "$1" '.lines[] | select(.serial == $serial)' "$tmp/body"; }
+
+call GET "/api/bills/$month" "$customer"
+expect 200 "customer's bill for $month before the tariff"
+if line "$serial2" | jq -e '.price == null and .amount == null and .reasons == ["no_tariff"] and .consumption == "2.500"' >/dev/null &&
+	jq -e '.needs_review == true' "$tmp/body" >/dev/null; then
+	ok "no tariff: price and amount are null, needs_review"
+else
+	fail "unexpected line without a tariff: $(line "$serial2")"
+fi
+
+tariff_req() { # tariff_req SUBTYPE PRICE VALID_FROM
+	jq -n --arg s "$1" --arg p "$2" --arg d "$3" '{subtype_code: $s, price: $p, valid_from: $d}' >"$tmp/req"
+}
+tariff_req "$SUBTYPE_CODE" 10.002 2000-01-01
+call POST /api/admin/tariffs "$customer"
+expect 403 "customer creates a tariff"
+tariff_req "$SUBTYPE_CODE" 10.002 2000-01-01
+call POST /api/admin/tariffs "$admin"
+expect 201 "admin creates a tariff of $SUBTYPE_CODE"
+if jq -e '.price == "10.002" and .valid_from == "2000-01-01" and .unit == "m3"' "$tmp/body" >/dev/null; then
+	ok "tariff 10.002 from 2000-01-01"
+else
+	fail "unexpected tariff"
+fi
+tariff_req "$SUBTYPE_CODE" 20 2000-01-01
+call POST /api/admin/tariffs "$admin"
+expect 409 "a second tariff on the same date"
+tariff_req "nope_$run_id" 1 2000-01-01
+call POST /api/admin/tariffs "$admin"
+expect 422 "a tariff of an unknown subtype"
+tariff_req "$SUBTYPE_CODE" 1.23456 2000-02-01
+call POST /api/admin/tariffs "$admin"
+expect 400 "a price with 5 fraction digits"
+
+call GET "/api/admin/tariffs?subtype=$SUBTYPE_CODE" "$admin"
+expect 200 "admin lists the subtype's tariffs"
+if jq -e 'length == 1 and .[0].price == "10.002"' "$tmp/body" >/dev/null; then ok "one tariff listed"; else fail "unexpected tariff list"; fi
+
+call GET "/api/bills/$month" "$customer"
+expect 200 "customer's bill for $month"
+if line "$serial2" | jq -e '.price == "10.002" and .amount == "25.01" and .consumption == "2.500" and .reasons == []' >/dev/null; then
+	ok "2.500 × 10.002 = 25.01 (half-up from 25.005)"
+else
+	fail "unexpected line: $(line "$serial2")"
+fi
+# The decrease of SMOKE-<time> (L6) was resolved, but it was in this month.
+if line "SMOKE-$run_id" | jq -e '.reasons | index("decrease")' >/dev/null &&
+	jq -e '.needs_review == true and (.lines | length == 2)' "$tmp/body" >/dev/null; then
+	ok "the resolved decrease still asks for review"
+else
+	fail "unexpected bill: $(head -c 400 "$tmp/body")"
+fi
+if jq -e '(.total | test("^[0-9]+\\.[0-9]{2}$")) and ([.lines[].amount | select(. != null) | tonumber] | add * 100 | round) == (.total | tonumber * 100 | round)' "$tmp/body" >/dev/null; then
+	ok "total is the sum of the lines"
+else
+	fail "total does not add up"
+fi
+
+call GET "/api/bills/$month" "$other"
+expect 200 "another customer's bill"
+if jq -e '.lines == [] and .total == "0.00" and .needs_review == false' "$tmp/body" >/dev/null; then ok "another customer has no lines"; else fail "another customer sees lines"; fi
+
+call GET "/api/bills/$month?owner=$CUSTOMER_LOGIN" "$admin"
+expect 200 "admin's bill of $CUSTOMER_LOGIN"
+if jq -e --arg o "$CUSTOMER_LOGIN" '(.lines | length == 2) and all(.lines[]; .owner_login == $o)' "$tmp/body" >/dev/null; then
+	ok "admin sees the customer's two lines"
+else
+	fail "unexpected admin bill"
+fi
+
+call GET /api/bills/2026-13 "$customer"
+expect 400 "a bill for month 13"
 
 echo "all $pass checks passed"

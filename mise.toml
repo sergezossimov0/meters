@@ -127,6 +127,13 @@ set -a; . ./.env; set +a
 scripts/approve-devices.sh
 '''
 
+[tasks.demo-tariffs]
+description = "Demo: tariffs from 2026-01-01 for cold_water, natural_gas, active_energy; heat left without one (reads ADMIN_* from .env)"
+run = '''
+set -a; . ./.env; set +a
+scripts/demo-tariffs.sh
+'''
+
 [tasks.logs]
 description = "Follow the logs of the Docker services (e.g. mise run logs gateway-1)"
 run = "docker compose logs -f --tail=50"
