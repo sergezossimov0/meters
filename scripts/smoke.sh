@@ -2,7 +2,7 @@
 # Smoke test of a running stand: admin login, customer registration, role
 # checks, meter type catalogue (L1); gateways and batches of readings (L2);
 # heartbeat, gateway status and the status page (L4); device approval,
-# readings and consumption (L5).
+# readings and consumption (L5); device state and anomalies (L6).
 # Exits non-zero on the first failure.
 #
 #   set -a; . ./.env; set +a        # ADMIN_LOGIN, ADMIN_PASSWORD, KEY
@@ -162,13 +162,14 @@ signed() {
 	if [ -n "$got" ] && [ "$got" = "$(sign "$tmp/body")" ]; then ok "answer is signed"; else fail "answer signature: got '$got'"; fi
 }
 
-# batch ID [VALUE [AGE_S]] — the smoke device with its state and one
-# reading (default "1.000" an hour ago).
+# batch ID [VALUE [AGE_S [STATE]]] — the smoke device with a state and one
+# reading (default "1.000" an hour ago, a healthy state).
+healthy='{"battery_pct": 90, "rssi": -100, "error_codes": []}'
 batch() {
-	jq -n --arg id "$1" --arg serial "SMOKE-$run_id" --arg v "${2:-1.000}" --argjson age "${3:-3600}" '{
+	jq -n --arg id "$1" --arg serial "SMOKE-$run_id" --arg v "${2:-1.000}" --argjson age "${3:-3600}" \
+		--argjson state "${4:-$healthy}" '{
 		batch_id: $id,
-		items: [{device_serial: $serial, model: "Smoke-1",
-			device_status: {battery_pct: 90, rssi: -100, error_codes: []},
+		items: [{device_serial: $serial, model: "Smoke-1", device_status: $state,
 			readings: [{measured_at: (now - $age | floor | todate), value: $v}]}]
 	}' >"$tmp/batch"
 }
@@ -375,5 +376,64 @@ if jq -e '.accepted == 0 and .rejected[0].reason == "device_blocked"' "$tmp/body
 
 call POST "/api/admin/devices/$dev_id/unblock" "$admin"
 expect 200 "unblock the device"
+
+# --- L6: device state and anomalies ---------------------------------------
+# The states below are newer than every earlier one of the smoke device
+# (the last was 15 min ago), so each is accepted.
+
+open_codes() { # open_codes TOKEN — the open anomaly codes of the caller, sorted
+	call GET '/api/anomalies?status=open' "$1"
+	[ "$code" = 200 ] || fail "GET /api/anomalies: $code"
+	jq -r --arg serial "SMOKE-$run_id" '[.[] | select(.device_serial == $serial) | .code] | sort | join(",")' "$tmp/body"
+}
+
+batch "smoke-$run_id-5" 2.100 600 '{"battery_pct": 10, "rssi": -110, "error_codes": ["E1"]}'
+gw_send ok
+expect 200 "batch with a low battery and an error code"
+
+call GET /api/devices "$customer"
+expect 200 "customer lists devices with state"
+if jq -e '.[0].state.battery_pct == 10 and .[0].state.error_codes == ["E1"] and .[0].state.reported_at != null' "$tmp/body" >/dev/null; then
+	ok "device state: 10 %, E1"
+else
+	fail "unexpected device state"
+fi
+
+got=$(open_codes "$customer")
+if [ "$got" = "device_error,low_battery" ]; then ok "open anomalies: device_error, low_battery"; else fail "open anomalies: '$got'"; fi
+
+call GET /api/anomalies "$other"
+expect 200 "another customer lists anomalies"
+if jq -e --arg serial "SMOKE-$run_id" 'all(.[]; .device_serial != $serial)' "$tmp/body" >/dev/null; then
+	ok "another customer does not see them"
+else
+	fail "another customer sees the smoke device's anomalies"
+fi
+
+batch "smoke-$run_id-6" 2.200 300 '{"battery_pct": 25, "error_codes": []}'
+gw_send ok
+expect 200 "batch with a new battery and no errors"
+got=$(open_codes "$customer")
+if [ -z "$got" ]; then ok "both anomalies closed by the device"; else fail "still open: '$got'"; fi
+
+batch "smoke-$run_id-7" 1.500 120
+gw_send ok
+expect 200 "batch with a reading below the previous one"
+got=$(open_codes "$customer")
+if [ "$got" = "decrease" ]; then ok "open anomaly: decrease"; else fail "open anomalies: '$got'"; fi
+anomaly_id=$(jq -er --arg serial "SMOKE-$run_id" '[.[] | select(.device_serial == $serial and .code == "decrease")][0].id' "$tmp/body") ||
+	fail "no decrease anomaly id"
+
+call POST "/api/admin/anomalies/$anomaly_id/resolve" "$customer"
+expect 403 "customer resolves an anomaly"
+call POST "/api/admin/anomalies/$anomaly_id/resolve" "$admin"
+expect 200 "admin resolves the decrease"
+if jq -e '.status == "resolved" and .resolved_at != null' "$tmp/body" >/dev/null; then ok "anomaly resolved"; else fail "anomaly not resolved"; fi
+call POST "/api/admin/anomalies/$anomaly_id/resolve" "$admin"
+expect 200 "resolve it again"
+
+call GET /
+expect 200 "GET / with anomaly counters"
+if grep -q "Открытые аномалии" "$tmp/body"; then ok "status page shows open anomalies"; else fail "no anomaly block on the page"; fi
 
 echo "all $pass checks passed"

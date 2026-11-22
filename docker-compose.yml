@@ -54,6 +54,9 @@ services:
       ADMIN_LOGIN: ${ADMIN_LOGIN:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       TIMEZONE: ${TIMEZONE:-Asia/Almaty}
+      # Every 30 s instead of 600: on the stand no_data shows up quickly
+      # (spec п. 8.1: "for a demonstration — less").
+      ANOMALY_INTERVAL: ${ANOMALY_INTERVAL:-30}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       - "127.0.0.1:8080:8080"
