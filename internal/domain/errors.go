@@ -17,7 +17,15 @@ var (
 	ErrInvalid = errors.New("invalid input")
 	// ErrGatewayBlocked: the gateway key is valid, but the admin blocked it.
 	ErrGatewayBlocked = errors.New("gateway is blocked")
+	// ErrWrongStatus: the action is not allowed in the entity's current
+	// status (approving a blocked device); the error text says why (409).
+	ErrWrongStatus = errors.New("wrong status")
 )
+
+// wrongStatusf builds an ErrWrongStatus with a message for the client.
+func wrongStatusf(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrWrongStatus, fmt.Sprintf(format, args...))
+}
 
 // InvalidError explains why the input was rejected. Its message is safe to
 // show to the client; errors.Is(err, ErrInvalid) is true.
