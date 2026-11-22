@@ -82,11 +82,11 @@ description = "Selected integration tests, no cache (e.g. mise run test-it 'Test
 run = "go test -race -count=1 -tags=integration -run"
 
 [tasks.test-coverage]
-description = "Run tests with coverage report"
+description = "Unit + integration tests with -race and coverage, as in CI (needs Docker); fails below 60 % (scripts/coverage.sh), report in coverage.html"
 run = [
-  "go test -race -coverprofile=coverage.out ./...",
-  "go tool cover -func=coverage.out | tail -1",
+  "go test -race -tags=integration -coverprofile=coverage.out ./...",
   "go tool cover -html=coverage.out -o coverage.html",
+  "scripts/coverage.sh coverage.out 60",
 ]
 
 [tasks.check]

@@ -59,8 +59,9 @@ jobs:
       # runner's Docker for PostgreSQL.
       - name: Tests (race, integration)
         run: go test -race -tags=integration -coverprofile=coverage.out ./...
+      # Fails below 60 % (spec п. 10.4); prints the weakest packages.
       - name: Coverage
-        run: go tool cover -func=coverage.out | tail -1
+        run: scripts/coverage.sh coverage.out 60
 
   docker:
     runs-on: ubuntu-latest

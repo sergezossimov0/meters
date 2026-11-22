@@ -20,7 +20,10 @@ mise tasks            # все задачи
 ```sh
 mise run test-integration   # go test -race -tags=integration ./...
 mise run test-it 'TestBilling_Contract' ./internal/storage/postgres/   # выборочно, без кэша
+mise run test-coverage      # unit + интеграционные с -race, отчёт coverage.html; ниже 60 % — ошибка
 ```
+
+Покрытие считается по unit- и интеграционным тестам вместе, как в CI: слой PostgreSQL проверяется на настоящей БД, а не моками. `scripts/coverage.sh` печатает итог и пять самых слабых пакетов; вспомогательные пакеты тестов (`storagetest`, `pgtest`) в итог не входят — это тестовый код без собственных тестов (`EXCLUDE=` — считать всё).
 
 Если Docker работает не через `/var/run/docker.sock` (Rancher Desktop, Colima), укажите сокет в `mise.local.toml` (он не попадает в git):
 
