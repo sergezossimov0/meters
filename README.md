@@ -40,6 +40,16 @@ mise run down
 
 Сервер слушает `127.0.0.1:8080`, миграции применяются при старте. Если заданы `ADMIN_LOGIN` и `ADMIN_PASSWORD`, при старте создаётся первый администратор; повторный старт его не меняет.
 
+PostgreSQL доступен только с этой машины, на `127.0.0.1:5432` (база и пользователь `meters`, пароль — `POSTGRES_PASSWORD` из `.env`):
+
+```sh
+docker compose exec postgres psql -U meters -d meters        # без пароля, через контейнер
+set -a; . ./.env; set +a
+PGPASSWORD="$POSTGRES_PASSWORD" psql -h localhost -U meters -d meters   # локальный psql или IDE
+```
+
+Если порт 5432 занят своим PostgreSQL, поменяйте левую часть в `docker-compose.yml` (например, `127.0.0.1:5433:5432`) и подключайтесь с `-p 5433`.
+
 Проверка стенда — `mise run smoke` (`scripts/smoke.sh`):
 - вход админом, регистрация абонента, `401`/`403` по ролям, добавление подтипа;
 - создание шлюза, пакет показаний с подписью, повтор `batch_id`;
