@@ -94,6 +94,11 @@ func (b *Buffer) Take(max int) (batch Batch, ok bool) {
 		}
 		req.Items[p].Readings = append(req.Items[p].Readings,
 			domain.ReadingRequest{MeasuredAt: e.MeasuredAt, Value: e.Value.String()})
+		// The item carries the state of its latest reading: the server dates
+		// the state by that reading (spec п. 6.1).
+		if e.State != nil {
+			req.Items[p].DeviceStatus = e.State
+		}
 	}
 	b.version++
 	return Batch{ID: id, Request: req, Size: len(picked)}, true

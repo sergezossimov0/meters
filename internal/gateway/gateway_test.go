@@ -78,6 +78,11 @@ func TestRun_EndToEnd(t *testing.T) {
 		if !ok || dev.Status != domain.DevicePending || dev.Model == "" {
 			t.Errorf("%s on the server: %+v, %v; want a pending device", d.Serial, dev, ok)
 		}
+		// The state comes with the readings and is kept even for a pending
+		// device (spec п. 5).
+		if state, ok := st.readings.State(d.Serial); !ok || state.BatteryPct == nil || state.RSSI == nil {
+			t.Errorf("%s: state on the server %+v, %v", d.Serial, state, ok)
+		}
 	}
 
 	first, ok, err := Load(file)

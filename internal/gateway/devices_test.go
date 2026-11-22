@@ -73,8 +73,15 @@ func TestFleet_Profiles(t *testing.T) {
 	if got := profiles(4); !slices.Equal(got, []Profile{ProfileNormal, ProfileNormal, ProfileRollback, ProfileSilent}) {
 		t.Errorf("n=4: %v", got)
 	}
-	if ProfileRollback.String() != "rollback" || ProfileSilent.String() != "silent" || ProfileNormal.String() != "normal" {
-		t.Error("profile names")
+	if got := profiles(6); !slices.Equal(got, []Profile{ProfileNormal, ProfileNormal, ProfileFaulty, ProfileDrain, ProfileRollback, ProfileSilent}) {
+		t.Errorf("n=6: %v", got)
+	}
+	names := map[Profile]string{ProfileNormal: "normal", ProfileRollback: "rollback", ProfileSilent: "silent",
+		ProfileDrain: "drain", ProfileFaulty: "faulty"}
+	for p, want := range names {
+		if p.String() != want {
+			t.Errorf("profile %d is %q, want %q", p, p, want)
+		}
 	}
 }
 

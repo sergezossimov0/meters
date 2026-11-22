@@ -24,6 +24,12 @@ const (
 	ProfileRollback
 	// ProfileSilent stops answering SpecialAfter into the model.
 	ProfileSilent
+	// ProfileDrain loses 1 % of charge per hour; at 5 % its battery is
+	// replaced (100 %), so low_battery both opens and closes (spec п. 7.1).
+	ProfileDrain
+	// ProfileFaulty reports the error code E07 every third model day and
+	// no errors otherwise, so device_error opens and closes.
+	ProfileFaulty
 )
 
 func (p Profile) String() string {
@@ -32,6 +38,10 @@ func (p Profile) String() string {
 		return "rollback"
 	case ProfileSilent:
 		return "silent"
+	case ProfileDrain:
+		return "drain"
+	case ProfileFaulty:
+		return "faulty"
 	default:
 		return "normal"
 	}
@@ -49,6 +59,18 @@ const (
 	rollbackPercent = 5
 	// maxInitial bounds the random initial value: 1000 units.
 	maxInitial = 1000 * 1000
+
+	// Battery charge, in hundredths of a percent.
+	fullCharge     = 100 * 100
+	normalDrain    = 1       // 0.01 % per hour: a year and more on one battery
+	fastDrain      = 100     // 1 % per hour
+	replaceAt      = 5 * 100 // the drain profile's battery is replaced at 5 %
+	minCharge      = 1       // never quite empty: 0 means "not set" in old files
+	chargeSpread   = 30 * 100
+	faultyEveryDay = 3     // E07 on every third model day
+	faultyCode     = "E07" // the faulty profile's error code
+	rssiMin        = -120  // weak but working signal, dBm
+	rssiSpan       = 51    // up to -70 dBm
 )
 
 // resource is a kind of meter: the model name and the mean hourly
@@ -71,6 +93,9 @@ type Reading struct {
 	Model      string       `json:"model"`
 	MeasuredAt time.Time    `json:"measured_at"`
 	Value      domain.Value `json:"value"`
+	// State is the device's technical state at the reading; nil in buffer
+	// files written before it was modelled.
+	State *domain.DeviceState `json:"state,omitempty"`
 }
 
 // DeviceState is what a device needs to continue after a restart; it goes
@@ -81,6 +106,7 @@ type DeviceState struct {
 	Since      time.Time    `json:"since"`         // first model time of the device
 	Last       time.Time    `json:"last,omitzero"` // time of the last reading; zero: none yet
 	RolledBack bool         `json:"rolled_back,omitempty"`
+	Charge     int          `json:"charge,omitempty"` // battery, hundredths of %; 0: not set yet
 }
 
 type device struct {
@@ -124,6 +150,10 @@ func NewFleet(gatewayKey string, n int, start time.Time, saved []DeviceState) *F
 			d.profile = ProfileRollback
 		case n >= 3 && i == n-1:
 			d.profile = ProfileSilent
+		case n >= 5 && i == n-3:
+			d.profile = ProfileDrain
+		case n >= 5 && i == n-4:
+			d.profile = ProfileFaulty
 		}
 		// Drawn for every device, restored or not, so the sequence and
 		// thus the other devices do not depend on what was saved.
@@ -133,6 +163,13 @@ func NewFleet(gatewayKey string, n int, start time.Time, saved []DeviceState) *F
 		} else {
 			d.Value = initial
 			d.Since = start.UTC()
+		}
+		if d.Charge == 0 { // new, or saved before the battery was modelled
+			d.Charge = fullCharge
+			if d.profile != ProfileDrain {
+				// Spread without the generator, so the values above stay.
+				d.Charge -= i * 373 % chargeSpread
+			}
 		}
 		f.devices[i] = d
 	}
@@ -152,7 +189,8 @@ func (f *Fleet) Poll(modelNow time.Time) []Reading {
 				break
 			}
 			d.step(f.rng, next)
-			out = append(out, Reading{Serial: d.Serial, Model: d.model, MeasuredAt: next, Value: d.Value})
+			out = append(out, Reading{Serial: d.Serial, Model: d.model, MeasuredAt: next, Value: d.Value,
+				State: d.state(f.rng, next)})
 		}
 	}
 	return out
@@ -181,6 +219,27 @@ func (d *device) step(rng *rand.Rand, t time.Time) {
 	}
 	d.Value = min(d.Value, domain.MaxValue)
 	d.Last = t
+
+	drain := normalDrain
+	if d.profile == ProfileDrain {
+		drain = fastDrain
+	}
+	d.Charge = max(d.Charge-drain, minCharge)
+	if d.profile == ProfileDrain && d.Charge <= replaceAt {
+		d.Charge = fullCharge
+	}
+}
+
+// state is what the device reports with its reading at t: the charge in
+// whole percent, a random signal and its error codes ([] — no errors).
+func (d *device) state(rng *rand.Rand, t time.Time) *domain.DeviceState {
+	battery := d.Charge / 100
+	rssi := rssiMin + rng.IntN(rssiSpan)
+	codes := []string{}
+	if d.profile == ProfileFaulty && int(t.Sub(d.Since)/(24*time.Hour))%faultyEveryDay == faultyEveryDay-1 {
+		codes = []string{faultyCode}
+	}
+	return &domain.DeviceState{BatteryPct: &battery, RSSI: &rssi, ErrorCodes: &codes}
 }
 
 // States returns the devices' states for the buffer file.
