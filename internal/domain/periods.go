@@ -74,6 +74,13 @@ type Period struct {
 	Consumption Value
 }
 
+// ConsumptionReport is a device's consumption split by days or months.
+type ConsumptionReport struct {
+	Unit        string // "" for a device not yet approved
+	Granularity Granularity
+	Periods     []Period // boundaries in TIMEZONE
+}
+
 // Consumption turns the counts at the boundaries into periods (spec п. 8.2):
 // consumption over [A, B) is the count at B minus the count at A. Thus the
 // days of a month always add up to the month. It may be negative only when

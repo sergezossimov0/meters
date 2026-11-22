@@ -91,6 +91,7 @@ func run(ctx context.Context, args []string, lookupEnv config.LookupEnv) error {
 		SignKey:      []byte(cfg.Key.Value()),
 		Ingest:       service.NewIngest(postgres.NewReadings(pool, log)),
 		Overview:     postgres.NewOverview(pool, log),
+		Devices:      service.NewDevices(postgres.NewDevices(pool, log), cfg.Timezone),
 	}))
 
 	g, gctx := errgroup.WithContext(ctx)

@@ -151,48 +151,41 @@ func parseTime(field, s string) (time.Time, error) {
 	return t, nil
 }
 
-// ConsumptionReport is the device's consumption split by days or months.
-type ConsumptionReport struct {
-	Unit        string // "" for a device not yet approved
-	Granularity domain.Granularity
-	Periods     []domain.Period // boundaries in TIMEZONE
-}
-
 // Consumption computes the device's consumption over [from, to) by the
 // formula of spec п. 8.2: the count at the end minus the count at the
 // start of every period. from and to are dates YYYY-MM-DD in TIMEZONE. A
 // device never approved has consumed nothing.
-func (s *Devices) Consumption(ctx context.Context, id int64, owner *int64, from, to, granularity string) (ConsumptionReport, error) {
+func (s *Devices) Consumption(ctx context.Context, id int64, owner *int64, from, to, granularity string) (domain.ConsumptionReport, error) {
 	g, err := domain.ParseGranularity(granularity)
 	if err != nil {
-		return ConsumptionReport{}, err
+		return domain.ConsumptionReport{}, err
 	}
 	f, err := domain.ParseDate("from", from, s.loc)
 	if err != nil {
-		return ConsumptionReport{}, err
+		return domain.ConsumptionReport{}, err
 	}
 	t, err := domain.ParseDate("to", to, s.loc)
 	if err != nil {
-		return ConsumptionReport{}, err
+		return domain.ConsumptionReport{}, err
 	}
 	bounds, err := domain.Boundaries(f, t, g)
 	if err != nil {
-		return ConsumptionReport{}, err
+		return domain.ConsumptionReport{}, err
 	}
 	d, err := s.Get(ctx, id, owner)
 	if err != nil {
-		return ConsumptionReport{}, err
+		return domain.ConsumptionReport{}, err
 	}
 
 	counts := make([]domain.Value, len(bounds))
 	if d.InitialValue != nil {
 		before, err := s.repo.ValuesBefore(ctx, id, bounds)
 		if err != nil {
-			return ConsumptionReport{}, fmt.Errorf("consumption of device %d: %w", id, err)
+			return domain.ConsumptionReport{}, fmt.Errorf("consumption of device %d: %w", id, err)
 		}
 		for i, b := range bounds {
 			counts[i] = domain.CountAt(*d.InitialValue, d.ActivatedAt, before[i], b)
 		}
 	}
-	return ConsumptionReport{Unit: d.Unit, Granularity: g, Periods: domain.Consumption(bounds, counts)}, nil
+	return domain.ConsumptionReport{Unit: d.Unit, Granularity: g, Periods: domain.Consumption(bounds, counts)}, nil
 }
