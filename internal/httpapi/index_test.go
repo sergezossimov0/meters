@@ -44,6 +44,9 @@ func TestIndex_Overview(t *testing.T) {
 		},
 		Devices:        map[domain.DeviceStatus]int{domain.DevicePending: 100, domain.DeviceActive: 2},
 		RecentReadings: 4321,
+		LowBattery:     3,
+		WithErrors:     7,
+		OpenAnomalies:  map[domain.AnomalyCode]int{domain.AnomalyNoData: 2, domain.AnomalyDecrease: 1},
 	}
 	h := NewRouter(Deps{Log: zap.NewNop(), MaxBodyBytes: 1 << 10, Version: "v1.2", Overview: staticOverview{o: o}})
 	rec := do(h, http.MethodGet, "/", nil)
@@ -66,6 +69,12 @@ func TestIndex_Overview(t *testing.T) {
 		"<b>2</b>активны",
 		"<b>0</b>заблокированы",
 		"<b>4321</b>показаний за последний час",
+		"<b>3</b>с зарядом ниже 15 %",
+		"<b>7</b>сообщают об ошибках",
+		"<b>2</b>нет показаний больше 48 ч",
+		"<b>1</b>уменьшение показаний",
+		"<b>0</b>низкий заряд",
+		"<b>0</b>ошибки прибора",
 		"5 с назад",
 		"интервал 10 с",
 	} {

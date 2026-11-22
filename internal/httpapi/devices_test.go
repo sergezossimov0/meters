@@ -51,8 +51,9 @@ func newDevicesAPI(t *testing.T) devicesEnv {
 	e := devicesEnv{
 		apiEnv: apiEnv{tokens: tokens, h: NewRouter(Deps{
 			Log: zap.NewNop(), MaxBodyBytes: 1 << 10, Tokens: tokens,
-			Users:   service.NewUsers(users, passwords, tokens),
-			Devices: service.NewDevices(memory.NewDevices(readings, users, types), time.UTC),
+			Users:     service.NewUsers(users, passwords, tokens),
+			Devices:   service.NewDevices(memory.NewDevices(readings, users, types), time.UTC),
+			Anomalies: service.NewAnomalies(memory.NewAnomalies(readings)),
 		})},
 		ingest: service.NewIngest(readings), readings: readings,
 	}

@@ -68,5 +68,19 @@
 {{- end}}
   <div class="card"><b>{{.RecentReadings}}</b>показаний за последний час</div>
 </div>
+
+<h2>Состояние активных приборов</h2>
+<div class="cards">
+{{- range .Health}}
+  <div class="card"><b>{{.Count}}</b>{{.Label}}</div>
+{{- end}}
+</div>
+
+<h2>Открытые аномалии</h2>
+<div class="cards">
+{{- range .Anomalies}}
+  <div class="card"><b>{{.Count}}</b>{{.Label}}</div>
+{{- end}}
+</div>
 </body>
 </html>

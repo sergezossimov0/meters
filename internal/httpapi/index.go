@@ -34,6 +34,17 @@ var deviceOrder = []struct {
 	{domain.DeviceRejected, "отклонены"},
 }
 
+// anomalyOrder is the order and the labels of the open anomaly counters.
+var anomalyOrder = []struct {
+	code  domain.AnomalyCode
+	label string
+}{
+	{domain.AnomalyNoData, "нет показаний больше 48 ч"},
+	{domain.AnomalyDecrease, "уменьшение показаний"},
+	{domain.AnomalyLowBattery, "низкий заряд"},
+	{domain.AnomalyDeviceError, "ошибки прибора"},
+}
+
 var connectionLabels = map[domain.Connection]string{
 	domain.ConnOnline:  "на связи",
 	domain.ConnOffline: "нет связи",
@@ -47,6 +58,8 @@ type indexPage struct {
 	Generated      string
 	Gateways       []gatewayRow
 	Devices        []deviceCount
+	Health         []deviceCount // active devices with a low charge or errors
+	Anomalies      []deviceCount // open anomalies by code
 	RecentReadings int
 }
 
@@ -95,6 +108,13 @@ func index(log *zap.Logger, version string, overview OverviewSource) http.Handle
 		}
 		for _, d := range deviceOrder {
 			page.Devices = append(page.Devices, deviceCount{Label: d.label, Count: o.Devices[d.status]})
+		}
+		page.Health = []deviceCount{
+			{Label: fmt.Sprintf("с зарядом ниже %d %%", domain.LowBatteryOpen), Count: o.LowBattery},
+			{Label: "сообщают об ошибках", Count: o.WithErrors},
+		}
+		for _, a := range anomalyOrder {
+			page.Anomalies = append(page.Anomalies, deviceCount{Label: a.label, Count: o.OpenAnomalies[a.code]})
 		}
 		for _, g := range o.Gateways {
 			page.Gateways = append(page.Gateways, newGatewayRow(g, now))

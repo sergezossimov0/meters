@@ -24,8 +24,29 @@ type DeviceService interface {
 	Consumption(ctx context.Context, id int64, owner *int64, from, to, granularity string) (domain.ConsumptionReport, error)
 }
 
-// deviceJSON is a device as a customer sees it. state is the last technical
-// state (battery, signal, error codes); it arrives in L6 and is null so far.
+// stateJSON is the last technical state of a device (spec п. 6.2): a field
+// never reported is null; error_codes is [] until codes are reported.
+type stateJSON struct {
+	BatteryPct *int      `json:"battery_pct"`
+	RSSI       *int      `json:"rssi"`
+	ErrorCodes []string  `json:"error_codes"`
+	ReportedAt time.Time `json:"reported_at"` // the moment the state belongs to
+	UpdatedAt  time.Time `json:"updated_at"`  // when the server stored it
+}
+
+func toStateJSON(s *domain.DeviceStateRecord) *stateJSON {
+	if s == nil {
+		return nil
+	}
+	codes := []string{}
+	if s.ErrorCodes != nil {
+		codes = append(codes, *s.ErrorCodes...)
+	}
+	return &stateJSON{BatteryPct: s.BatteryPct, RSSI: s.RSSI, ErrorCodes: codes, ReportedAt: s.ReportedAt, UpdatedAt: s.UpdatedAt}
+}
+
+// deviceJSON is a device as a customer sees it; state is null until the
+// device reported one.
 type deviceJSON struct {
 	ID           int64               `json:"id"`
 	Serial       string              `json:"serial"`
@@ -38,7 +59,7 @@ type deviceJSON struct {
 	GatewayID    int64               `json:"gateway_id"`
 	CreatedAt    time.Time           `json:"created_at"`
 	ActivatedAt  *time.Time          `json:"activated_at"`
-	State        *struct{}           `json:"state"`
+	State        *stateJSON          `json:"state"`
 }
 
 // adminDeviceJSON adds the owner, which only the admin sees.
@@ -57,7 +78,8 @@ func nullable(s string) *string {
 func toDeviceJSON(d domain.Device) deviceJSON {
 	return deviceJSON{ID: d.ID, Serial: d.Serial, Model: d.Model, Status: d.Status,
 		SubtypeCode: nullable(d.SubtypeCode), Unit: nullable(d.Unit), Address: nullable(d.Address),
-		InitialValue: d.InitialValue, GatewayID: d.GatewayID, CreatedAt: d.CreatedAt, ActivatedAt: d.ActivatedAt}
+		InitialValue: d.InitialValue, GatewayID: d.GatewayID, CreatedAt: d.CreatedAt, ActivatedAt: d.ActivatedAt,
+		State: toStateJSON(d.State)}
 }
 
 func toAdminDeviceJSON(d domain.Device) adminDeviceJSON {

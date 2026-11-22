@@ -93,6 +93,7 @@ func run(ctx context.Context, args []string, lookupEnv config.LookupEnv) error {
 		Ingest:       service.NewIngest(postgres.NewReadings(pool, log)),
 		Overview:     postgres.NewOverview(pool, log),
 		Devices:      service.NewDevices(postgres.NewDevices(pool, log), cfg.Timezone),
+		Anomalies:    service.NewAnomalies(postgres.NewAnomalies(pool, log)),
 	}))
 
 	g, gctx := errgroup.WithContext(ctx)
