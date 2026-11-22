@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Smoke test of a running stand: admin login, customer registration, role
-# checks, meter type catalogue (L1); gateways and batches of readings (L2).
+# checks, meter type catalogue (L1); gateways and batches of readings (L2);
+# heartbeat, gateway status and the status page (L4).
 # Exits non-zero on the first failure.
 #
 #   set -a; . ./.env; set +a        # ADMIN_LOGIN, ADMIN_PASSWORD, KEY
@@ -15,7 +16,8 @@
 # X-Gateway-Key headers go through files in a private temp directory; jq
 # and python3 read secrets from the environment. Each run registers a new
 # customer (random password), adds one subtype (smoke_<time>) to "gas",
-# creates a gateway smoke-<time> and a pending device SMOKE-<time>.
+# creates a gateway smoke-<time> and a pending device SMOKE-<time>; the
+# gateway's heartbeat makes it "online" on the status page for 30 s.
 set -euo pipefail
 
 BASE_URL=${BASE_URL:-http://localhost:8080}
@@ -131,22 +133,23 @@ sign() {
 print(hmac.new(os.environb[b"KEY"], sys.stdin.buffer.read(), hashlib.sha256).hexdigest())' <"$1"
 }
 
-# gw_send MODE — POSTs $tmp/batch to /gateway/v1/readings as the smoke
-# gateway. MODE: ok, nokey (no X-Gateway-Key), badsig (wrong signature).
-# Leaves the status in $code, the body in $tmp/body, headers in $tmp/headers.
+# gw_send MODE [PATH FILE] — POSTs FILE (default $tmp/batch) to PATH
+# (default /gateway/v1/readings) as the smoke gateway. MODE: ok, nokey (no
+# X-Gateway-Key), badsig (wrong signature). Leaves the status in $code, the
+# body in $tmp/body, headers in $tmp/headers.
 gw_send() {
-	local mode=$1
+	local mode=$1 path=${2:-/gateway/v1/readings} file=${3:-$tmp/batch}
 	local args=(-sS -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' -X POST
-		-H 'Content-Type: application/json' --data-binary "@$tmp/batch")
+		-H 'Content-Type: application/json' --data-binary "@$file")
 	if [ "$mode" != nokey ]; then args+=(-H "@$tmp/gwkey"); fi
 	if [ -n "$KEY" ]; then
 		if [ "$mode" = badsig ]; then
 			args+=(-H "HashSHA256: $(printf '%064d' 0)")
 		else
-			args+=(-H "HashSHA256: $(sign "$tmp/batch")")
+			args+=(-H "HashSHA256: $(sign "$file")")
 		fi
 	fi
-	code=$(curl "${args[@]}" "$BASE_URL/gateway/v1/readings")
+	code=$(curl "${args[@]}" "$BASE_URL$path")
 }
 
 # signed — the answer carries a valid HashSHA256 (skipped without KEY).
@@ -223,5 +226,60 @@ call POST "/api/admin/gateways/$gw_id/unblock" "$admin"
 expect 200 "unblock the gateway"
 gw_send ok
 expect 200 "batch after unblocking"
+
+# --- L4: heartbeat, status, status page ------------------------------------
+
+# heartbeat SEQ — a snapshot of the smoke gateway with boot_id $boot_id.
+heartbeat() {
+	jq -n --arg boot "$boot_id" --argjson seq "$1" '{
+		boot_id: $boot, seq: $seq, sent_at: (now | floor | todate), report_interval_s: 10,
+		uptime_s: 60, buffered_readings: 0, devices_heard: 1,
+		totals: {readings_collected: 1, batches_sent: 1, send_errors: 0, send_retries: 0},
+		host: {mem_total_bytes: 1073741824, mem_free_bytes: 536870912, cpu_pct: [12.5, 3], disk_free_bytes: 1073741824},
+		runtime: {heap_alloc_bytes: 1048576, goroutines: 10}
+	}' >"$tmp/hb"
+}
+boot_id=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
+
+call GET "/api/admin/gateways/$gw_id/status" "$admin"
+expect 404 "status before the first heartbeat"
+
+heartbeat 1
+gw_send ok /gateway/v1/heartbeat "$tmp/hb"
+expect 200 "heartbeat seq 1"
+signed
+if jq -e '.applied == true' "$tmp/body" >/dev/null; then ok "snapshot applied"; else fail "snapshot not applied"; fi
+
+gw_send ok /gateway/v1/heartbeat "$tmp/hb"
+expect 200 "the same heartbeat again"
+if jq -e '.applied == false' "$tmp/body" >/dev/null; then ok "repeat is not applied"; else fail "repeat was applied"; fi
+
+heartbeat 0
+gw_send ok /gateway/v1/heartbeat "$tmp/hb"
+expect 400 "heartbeat with seq 0"
+signed
+
+call GET "/api/admin/gateways/$gw_id/status" "$customer"
+expect 403 "customer reads the gateway status"
+
+call GET "/api/admin/gateways/$gw_id/status" "$admin"
+expect 200 "GET /api/admin/gateways/$gw_id/status"
+if jq -e --arg boot "$boot_id" '.heartbeat.boot_id == $boot and .heartbeat.seq == 1 and .received_at != null' "$tmp/body" >/dev/null; then
+	ok "status shows the applied snapshot"
+else
+	fail "status does not show the snapshot"
+fi
+
+call GET /api/admin/gateways "$admin"
+expect 200 "GET /api/admin/gateways after the heartbeat"
+if jq -e --argjson id "$gw_id" '.[] | select(.id == $id) | .connection == "online" and .last_heartbeat_at != null' "$tmp/body" >/dev/null; then
+	ok "gateway is online"
+else
+	fail "gateway $gw_id is not online"
+fi
+
+call GET /
+expect 200 "GET / (status page, no token)"
+if grep -q "smoke-$run_id" "$tmp/body"; then ok "status page lists gateway smoke-$run_id"; else fail "gateway smoke-$run_id is not on the page"; fi
 
 echo "all $pass checks passed"

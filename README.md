@@ -43,7 +43,8 @@ mise run down
 Проверка стенда — `mise run smoke` (`scripts/smoke.sh`):
 - вход админом, регистрация абонента, `401`/`403` по ролям, добавление подтипа;
 - создание шлюза, пакет показаний с подписью, повтор `batch_id`;
-- `401` без ключа шлюза, `400` с неверной подписью, `403` заблокированному шлюзу.
+- `401` без ключа шлюза, `400` с неверной подписью, `403` заблокированному шлюзу;
+- heartbeat с подписью применяется, его повтор — нет, `seq: 0` — `400`; `/status` показывает снимок, шлюз в списке `online`, страница `/` содержит его имя.
 
 Нужны `curl`, `jq`, `openssl` и `python3`. Каждый прогон оставляет в базе абонента `smoke-<время>`, подтип газа `smoke_<время>`, шлюз `smoke-<время>` и прибор `SMOKE-<время>` в статусе `pending`. Другой адрес сервера: `BASE_URL=http://host:port mise run smoke`.
 
@@ -69,7 +70,21 @@ mise run logs gateway-1                  # "batch sent" каждые 10 с
 docker compose exec postgres psql -U meters -c 'SELECT gateway_id, status, count(*) FROM devices GROUP BY 1, 2'
 ```
 
+Кроме пакетов, каждые `-r` секунд шлюз отправляет heartbeat — полный снимок своего состояния: счётчики с момента старта, размер буфера, память, загрузку CPU, свободное место на диске (`gopsutil`), heap и число горутин (`runtime`). Метрики собираются отдельно, каждые `-p` секунд. При каждом старте у шлюза новый `boot_id`, а счётчики начинаются с нуля. Неотправленный heartbeat не копится: следующий снимок всё равно несёт те же итоги.
+
 Буфер шлюза хранится в томе (`/data/gateway-buffer.json`) вместе с модельным временем и показаниями счётчиков: после `docker compose restart gateway-1` шлюз продолжает с того же места, приборы не начинают счёт заново.
+
+### Страница состояния
+
+`http://localhost:8080/` — HTML-страница без авторизации (персональных данных на ней нет): шлюзы со статусом связи, временем последнего heartbeat, uptime, буфером, счётчиками и метриками хоста; приборы по статусам; число показаний за последний час.
+
+Статус связи шлюза:
+- `blocked` — заблокирован администратором;
+- `no_data` — ни одного heartbeat;
+- `online` — последний heartbeat не старше трёх его интервалов (`report_interval_s`);
+- `offline` — дольше.
+
+Проверка на стенде: оба шлюза `online`; после `docker compose stop gateway-2` через 30 с (3 × 10 с) он становится `offline`, после `docker compose start gateway-2` — снова `online`.
 
 ## Локальный запуск без Docker
 
@@ -121,10 +136,14 @@ curl -s localhost:8080/api/admin/meter-types -H "Authorization: Bearer $ADMIN_TO
 # Создать шлюз: ключ показывается только в этом ответе (Cache-Control: no-store)
 curl -s localhost:8080/api/admin/gateways -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H 'Content-Type: application/json' -d '{"name": "Шлюз 17"}'
-# → 201 {"id":1,"name":"Шлюз 17","blocked":false,"last_heartbeat_at":null,"created_at":"...","key":"gwk_..."}
+# → 201 {"id":1,"name":"Шлюз 17","blocked":false,"last_heartbeat_at":null,"connection":"no_data","created_at":"...","key":"gwk_..."}
 
-# Список шлюзов (без ключей)
+# Список шлюзов (без ключей); connection: blocked, no_data, online, offline
 curl -s localhost:8080/api/admin/gateways -H "Authorization: Bearer $ADMIN_TOKEN"
+
+# Последний применённый heartbeat; ни одного или нет шлюза — 404
+curl -s localhost:8080/api/admin/gateways/1/status -H "Authorization: Bearer $ADMIN_TOKEN"
+# → {"received_at":"...","heartbeat":{"boot_id":"...","seq":42,"sent_at":"...","report_interval_s":10,...}}
 
 # Заблокировать / разблокировать: 200 со шлюзом, повтор — не ошибка, нет шлюза — 404
 curl -s -X POST localhost:8080/api/admin/gateways/1/block -H "Authorization: Bearer $ADMIN_TOKEN"
@@ -156,6 +175,24 @@ curl -s localhost:8080/gateway/v1/readings -H 'Content-Type: application/json' \
 # → {"accepted":0,"duplicates":0,"rejected":[{"device_serial":"WM-2024-0001234","index":0,"reason":"device_not_active"}]}
 ```
 
+Heartbeat подписывается так же:
+
+```sh
+cat >hb.json <<'JSON'
+{"boot_id": "6f1c2a9e-3b7d-4e8a-9c41-2d5f7e8a1b03", "seq": 42, "sent_at": "2026-11-22T10:00:00Z",
+ "report_interval_s": 10, "uptime_s": 420, "buffered_readings": 0, "devices_heard": 50,
+ "totals": {"readings_collected": 1200, "batches_sent": 42, "send_errors": 0, "send_retries": 1},
+ "host": {"mem_total_bytes": 8589934592, "mem_free_bytes": 4294967296, "cpu_pct": [12.5, 3.0], "disk_free_bytes": 53687091200},
+ "runtime": {"heap_alloc_bytes": 4194304, "goroutines": 12}}
+JSON
+SIG=$(openssl dgst -sha256 -hmac "$KEY" -r hb.json | cut -d' ' -f1)
+curl -s localhost:8080/gateway/v1/heartbeat -H 'Content-Type: application/json' \
+  -H "X-Gateway-Key: $GATEWAY_KEY" -H "HashSHA256: $SIG" --data-binary @hb.json
+# → {"applied":true}
+```
+
+Сервер применяет снимок одним запросом, если у него тот же `boot_id` и больший `seq`, или другой `boot_id` и более поздний `sent_at` (шлюз перезапустился). Иначе — `{"applied":false}`: повтор или опоздавший снимок, для шлюза это тоже успех. `last_heartbeat_at` обновляется в обоих случаях. `400` — неверный снимок: `boot_id` не UUID, `seq` 0, `report_interval_s` вне 1…3600, `sent_at` позже текущего времени больше чем на 5 минут, `cpu_pct` пустой или больше 256 значений, значение вне 0…100, `mem_free_bytes` больше `mem_total_bytes`.
+
 `openssl dgst -hmac` получает ключ в аргументах командной строки, и его видно в `ps`. Для примера это допустимо; `scripts/smoke.sh` считает подпись через `python3` и берёт ключ из окружения.
 
 - **Незнакомый серийный номер** становится прибором в статусе `pending`. Его показания отклоняются с причиной `device_not_active`, пока администратор не одобрит прибор (L5).
@@ -177,11 +214,11 @@ curl -s localhost:8080/gateway/v1/readings -H 'Content-Type: application/json' \
 | `internal/logger` | zap и middleware логирования запросов |
 | `internal/httpapi` | роутер chi, хендлеры `/api`, `/gateway/v1`, `/ping`, страница `/`; `middleware` — gzip, лимит тела, JWT и роли, ключ шлюза, подпись `HashSHA256` |
 | `internal/app` | жизненный цикл HTTP-сервера, коды выхода |
-| `internal/domain` | сущности и правила: логин, пароль, коды справочника, значение показания, проверка пакета, опорное показание и `decrease`; ошибки домена |
+| `internal/domain` | сущности и правила: логин, пароль, коды справочника, значение показания, проверка пакета, опорное показание и `decrease`, heartbeat и его проверка, статус связи шлюза; ошибки домена |
 | `internal/service` | сценарии: регистрация, вход, первый админ, справочник типов, шлюзы и их ключи, приём пакетов |
 | `internal/auth` | пароли bcrypt, токены HS256 |
 | `internal/sign` | HMAC-SHA256 для подписи запросов и ответов шлюзов |
-| `internal/gateway` | симулятор шлюза: модельные часы, приборы и профили, буфер с показаниями «в отправке», файл буфера, HTTP-клиент, worker pool отправки |
+| `internal/gateway` | симулятор шлюза: модельные часы, приборы и профили, буфер с показаниями «в отправке», файл буфера, HTTP-клиент с лимитом `-l`, worker pool отправки, heartbeat, счётчики (`atomic`), метрики `gopsutil` и `runtime` |
 | `internal/retry` | повторы при обрыве связи с БД и с сервером (паузы 1/3/5 с) |
 | `internal/storage` | интерфейсы репозиториев; `memory` — для тестов, `postgres` — пул pgx, миграции goose, репозитории; `storagetest` — общие контрактные тесты |
 | `scripts/smoke.sh` | проверка запущенного стенда |
