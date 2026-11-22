@@ -23,7 +23,37 @@ mise run test-it 'TestBilling_Contract' ./internal/storage/postgres/   # выб�
 mise run test-coverage      # unit + интеграционные с -race, отчёт coverage.html; ниже 60 % — ошибка
 ```
 
-Покрытие считается по unit- и интеграционным тестам вместе, как в CI: слой PostgreSQL проверяется на настоящей БД, а не моками. `scripts/coverage.sh` печатает итог и пять самых слабых пакетов; вспомогательные пакеты тестов (`storagetest`, `pgtest`) в итог не входят — это тестовый код без собственных тестов (`EXCLUDE=` — считать всё).
+Покрытие считается по unit- и интеграционным тестам вместе, как в CI: слой PostgreSQL проверяется на настоящей БД, а не моками. `scripts/coverage.sh` печатает итог и пять самых слабых пакетов; вспомогательные пакеты тестов (`storagetest`, `pgtest`) в итог не входят — это тестовый код без собственных тестов (`EXCLUDE=` — считать всё). На 2026-11-23: 93,3 % (без исключений — 71,2 %).
+
+### Тесты по требованиям ТЗ (п. 10.4)
+
+| Требование | Где проверяется |
+|---|---|
+| Проверка показаний и состояния прибора, `nil` и `[]` в `error_codes` | `domain`: `TestValidateBatch_ReadingChecks`, `TestValidateBatch_DeviceState`, `TestValidateBatch_NilVsEmptyErrorCodes`, `TestMergeState` |
+| Опорное показание, откат 100 → 90 → 91 | `domain`: `TestClassify`; `storagetest`: «decrease uses stored readings: roll-back 100 -> 90 -> 91 across batches», «decrease: one anomaly for a roll-back 100 -> 90 -> 91» |
+| Досылка старых показаний | `domain`: `TestClassify` («late reading …»); `storagetest`: «a late older state neither overwrites nor decides», «no_data closes on a fresh reading, not on a late old one» |
+| Правила аномалий, пороги 15/20 % | `domain`: `TestStateRules`, `TestStateChanges`, `TestNoDataChange`; `storagetest`: «low_battery: opens below 15, holds at 17, closes at 21, opens anew»; `worker`: `TestRunOnce_Cutoffs` |
+| Расход: сумма по дням = месяц, пропуск месяца, нет показаний | `domain`: `TestConsumption_DaysAddUpToTheMonth` (200 случайных историй с пропусками и откатами), `TestCountAt`; `service`: `TestDevices_Consumption`; на PostgreSQL — `TestDevices_Postgres` |
+| Начисление, half-up, нет тарифа | `domain`: `TestBuildBill`, `TestBuildBill_Total`; `service`: `TestBills`; на PostgreSQL — `TestBills_Postgres` |
+| Подпись `HashSHA256` | `sign`: `TestSum`, `TestVerify`; `middleware`: `TestVerifyRequest`, `TestSignResponse`, `TestSign_WithGzip`; `httpapi`: `TestGatewayGroup_Order` |
+| Приоритет конфигурации | `config`: `TestLoadServer_Priority`, `TestLoadGateway_FlagsAndEnv` |
+| `Heartbeat`: проверка и правила применения (повтор, меньший `seq`, смена `boot_id`, запоздавший снимок прошлого запуска) | `domain`: `TestHeartbeat_Validate`; `storagetest.HeartbeatRules`: «the table of spec 6.1», «parallel snapshots of one gateway: the highest seq stays» |
+| Хендлеры через `httptest` с подменой хранилища | весь `internal/httpapi/*_test.go`: роутер над memory-хранилищем, сбои — через сломанные сервисы (`Test…_InternalError`) |
+| Симулятор: буфер — сохранение, загрузка, атомарная запись | `gateway`: `TestSaveLoad_RoundTrip`, `TestSave_FailureKeepsOldFile`, `TestLoad_MissingDamagedUnknown` |
+| Симулятор: показания «в отправке» не попадают в параллельный пакет | `gateway`: `TestBuffer_InFlightIsNotTakenTwice`, `TestSender_PoolLimitAndExactlyOnce` |
+| Симулятор: реакция на `400`/`401`/`403`, повторы | `gateway`: `TestClient_NoRetryOn4xx`, `TestClient_RetriesServerErrors`, `TestSender_Outcomes`, `TestRun_WrongKeyKeepsReadings` |
+| Симулятор: ограничение worker pool | `gateway`: `TestSender_PoolLimitAndExactlyOnce`, `TestClient_ConcurrencyLimit` |
+| Симулятор: модельное время догоняет реальное и не обгоняет его | `gateway`: `TestClock_RunsFastThenCatchesUp`, `TestClock_NeverAhead` |
+| Гонки: два параллельных пакета с одним прибором, параллельный повтор `batch_id` | `storagetest`: «parallel batches for one new device create it once», «parallel repeats of one batch: one is processed, all answer the same», «parallel batches with decreases of one device: one anomaly»; PostgreSQL: `TestIngest_ParallelBatchesOneDevice`, `TestIngest_NoDeadlocks` |
+| `synctest`: повторы 1/3/5 с (шлюз и БД) | `retry`: `TestDo`, `TestDo_CancelDuringPause`; `gateway`: `TestClient_RecoversAfterTransientFailures`; `postgres`: `TestNewRetrier_LogsEachRetry` |
+| `synctest`: интервалы `-p`/`-r`, сохранение `-i` | `gateway`: `TestCollector_Run`, `TestHeartbeater_Run`, `TestSaver_Interval` |
+| `synctest`: «нет связи» после 3 пропущенных интервалов | `httpapi`: `TestGatewayList_Connection`; `domain`: `TestGatewayConnection` |
+| `synctest`: ускоренное время симулятора | `gateway`: `TestClock_*` |
+| `synctest`: graceful shutdown | `app`: `TestServeHTTP_ShutdownWaitsForInFlightRequest`, `TestServeHTTP_ShutdownTimeout`; `gateway`: `TestSender_Shutdown`, `TestHeartbeater_ShutdownIsNotAnError` |
+| Интеграционный тест приёма пакета с реальной БД | `postgres`: `TestReadings_Contract` (все контрактные тесты приёма на PostgreSQL), `TestIngest_ConnectionKilledMidTransaction`; сквозные — `TestDevices_Postgres`, `TestRun_Postgres` (весь сервер, два старта) |
+| Все тесты с `-race`, покрытие ≥ 60 % | `mise run check`, `mise run test-coverage`, CI (`scripts/coverage.sh`) |
+
+`time.Sleep` в тестах — внутри `synctest.Test` (виртуальное время). Исключения — интеграционные тесты, ждущие настоящую сеть или БД (`TestRun_Postgres`, `TestIngest_ConnectionKilledMidTransaction`): там `synctest` неприменим (п. 10.4).
 
 Если Docker работает не через `/var/run/docker.sock` (Rancher Desktop, Colima), укажите сокет в `mise.local.toml` (он не попадает в git):
 
