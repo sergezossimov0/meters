@@ -146,7 +146,7 @@ func TestReadingChanges(t *testing.T) {
 	}, now)
 	want := []AnomalyChange{
 		{DeviceID: 7, Code: AnomalyDecrease, Open: true, StartedAt: fresh,
-			Details: map[string]any{"measured_at": fresh.Format(time.RFC3339Nano), "value": "0.090"}},
+			Details: map[string]any{"measured_at": fresh.Format(DetailsTime), "value": "0.090"}},
 		{DeviceID: 7, Code: AnomalyNoData},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -192,5 +192,15 @@ func TestAcceptState(t *testing.T) {
 		if ok != (tt.want != nil) || (ok && !reflect.DeepEqual(got, *tt.want)) {
 			t.Errorf("%s: %+v, %v; want %+v", tt.name, got, ok, tt.want)
 		}
+	}
+}
+
+func TestNoDataChange(t *testing.T) {
+	last := time.Date(2026, 11, 20, 23, 0, 0, 123456000, time.FixedZone("+05", 5*3600))
+	got := NoDataChange(3, last)
+	want := AnomalyChange{DeviceID: 3, Code: AnomalyNoData, Open: true, StartedAt: last,
+		Details: map[string]any{"last_reading_at": "2026-11-20T18:00:00.123456Z"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("NoDataChange = %+v\n want %+v", got, want)
 	}
 }

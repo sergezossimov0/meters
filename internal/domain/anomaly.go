@@ -134,6 +134,18 @@ func ClosesNoData(accepted []Reading, now time.Time) bool {
 	return false
 }
 
+// DetailsTime is how times are written into anomaly details: UTC with
+// microseconds, as the database keeps them, so that storages produce the
+// same text (PostgreSQL: to_char(t AT TIME ZONE 'UTC',
+// 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')).
+const DetailsTime = "2006-01-02T15:04:05.000000Z"
+
+// NoDataChange opens no_data for a device silent since last.
+func NoDataChange(deviceID int64, last time.Time) AnomalyChange {
+	return AnomalyChange{DeviceID: deviceID, Code: AnomalyNoData, Open: true, StartedAt: last,
+		Details: map[string]any{"last_reading_at": last.UTC().Format(DetailsTime)}}
+}
+
 // AnomalyChange is one decision of ingest about an anomaly of a device: open
 // it (unless one with the code is open already) or resolve the open one.
 type AnomalyChange struct {
@@ -151,7 +163,7 @@ func ReadingChanges(deviceID int64, accepted []Reading, now time.Time) []Anomaly
 	var out []AnomalyChange
 	if r, ok := FirstDecrease(accepted); ok {
 		out = append(out, AnomalyChange{DeviceID: deviceID, Code: AnomalyDecrease, Open: true, StartedAt: r.MeasuredAt,
-			Details: map[string]any{"measured_at": r.MeasuredAt.Format(time.RFC3339Nano), "value": r.Value.String()}})
+			Details: map[string]any{"measured_at": r.MeasuredAt.UTC().Format(DetailsTime), "value": r.Value.String()}})
 	}
 	if ClosesNoData(accepted, now) {
 		out = append(out, AnomalyChange{DeviceID: deviceID, Code: AnomalyNoData})

@@ -77,10 +77,12 @@ func TestOverview(t *testing.T) {
 	})
 }
 
-func TestDevices(t *testing.T) {
-	storagetest.DeviceRepository(t, func(*testing.T) storagetest.DeviceStores {
-		r, users, types := NewReadings(), NewUsers(), NewMeterTypes()
-		return storagetest.DeviceStores{Devices: NewDevices(r, users, types), Readings: r, Users: users,
-			MeterTypes: types, Fixture: &readingsFixture{r: r}}
-	})
+func deviceStores(*testing.T) storagetest.DeviceStores {
+	r, users, types := NewReadings(), NewUsers(), NewMeterTypes()
+	return storagetest.DeviceStores{Devices: NewDevices(r, users, types), Readings: r, Users: users,
+		MeterTypes: types, Anomalies: NewAnomalies(r), Fixture: &readingsFixture{r: r}}
 }
+
+func TestDevices(t *testing.T) { storagetest.DeviceRepository(t, deviceStores) }
+
+func TestAnomalies(t *testing.T) { storagetest.AnomalyRepository(t, deviceStores) }

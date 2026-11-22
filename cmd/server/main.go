@@ -21,6 +21,7 @@ import (
 	"github.com/sergezossimov0/meters/internal/logger"
 	"github.com/sergezossimov0/meters/internal/service"
 	"github.com/sergezossimov0/meters/internal/storage/postgres"
+	"github.com/sergezossimov0/meters/internal/worker"
 )
 
 // version is set at build time via -ldflags "-X main.version=...".
@@ -96,6 +97,10 @@ func run(ctx context.Context, args []string, lookupEnv config.LookupEnv) error {
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return app.ServeHTTP(gctx, srv, ln, app.ShutdownTimeout, log) })
+	// The worker stops with the server; the pool is closed only after both
+	// (deferred above), so its last statement never meets a closed pool.
+	anomalyWorker := worker.New(postgres.NewAnomalies(pool, log), cfg.AnomalyInterval, cfg.BatchRetentionDays, log)
+	g.Go(func() error { anomalyWorker.Run(gctx); return nil })
 	err = g.Wait()
 	log.Info("shutdown complete", zap.Error(err))
 	return err

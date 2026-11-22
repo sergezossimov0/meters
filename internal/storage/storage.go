@@ -91,7 +91,8 @@ type DeviceFilter struct {
 
 // DeviceRepository keeps the devices' life cycle and reads their readings
 // (spec п. 5, 6.2, 8.2). Devices themselves appear through
-// ReadingRepository.IngestBatch. Reads fill SubtypeCode, Unit and OwnerLogin.
+// ReadingRepository.IngestBatch. Reads fill SubtypeCode, Unit, OwnerLogin
+// and State.
 type DeviceRepository interface {
 	// List returns the devices matching f ordered by ID; none is an empty,
 	// non-nil slice.
@@ -117,4 +118,35 @@ type DeviceRepository interface {
 	// last reading without the decrease flag measured strictly before it,
 	// or nil if there is none (spec п. 8.2). The result has len(ts) items.
 	ValuesBefore(ctx context.Context, id int64, ts []time.Time) ([]*domain.Value, error)
+}
+
+// MaxAnomalies bounds AnomalyRepository.List.
+const MaxAnomalies = 1000
+
+// AnomalyFilter narrows AnomalyRepository.List; zero fields do not filter.
+type AnomalyFilter struct {
+	OwnerID  *int64               // only anomalies of this owner's devices
+	DeviceID *int64               // only of this device
+	Status   domain.AnomalyStatus // only in this status
+}
+
+// AnomalyRepository reads and resolves anomalies (spec п. 6.2, 8.1) and does
+// the background worker's writes. Anomalies of readings and states are
+// opened by ReadingRepository.IngestBatch.
+type AnomalyRepository interface {
+	// List returns at most MaxAnomalies anomalies matching f, the latest
+	// started first (then by ID descending), with Serial filled; none is an
+	// empty, non-nil slice.
+	List(ctx context.Context, f AnomalyFilter) ([]domain.Anomaly, error)
+	// Resolve closes an open anomaly now and returns it; a resolved one is
+	// returned unchanged. An unknown id gives domain.ErrNotFound.
+	Resolve(ctx context.Context, id int64) (domain.Anomaly, error)
+	// OpenNoData opens no_data for every active device whose last reading
+	// (or activated_at, without readings) is earlier than cutoff and that
+	// has no open no_data, in one step; started_at is that last moment. It
+	// returns how many were opened.
+	OpenNoData(ctx context.Context, cutoff time.Time) (int, error)
+	// DeleteBatchesBefore deletes processed batches created before t and
+	// returns how many: their batch_id may be reused afterwards.
+	DeleteBatchesBefore(ctx context.Context, t time.Time) (int, error)
 }

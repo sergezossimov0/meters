@@ -47,6 +47,7 @@ type Device struct {
 	GatewayID    int64 // the gateway the device first appeared through
 	CreatedAt    time.Time
 	ActivatedAt  *time.Time
+	State        *DeviceStateRecord // the last technical state; nil if none was reported
 }
 
 // Reading is one stored or incoming meter reading.

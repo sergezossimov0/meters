@@ -155,6 +155,9 @@ type Overview struct {
 	Gateways       []GatewayOverview    // ordered by ID
 	Devices        map[DeviceStatus]int // count by status
 	RecentReadings int                  // readings received within the window
+	LowBattery     int                  // active devices with a charge below LowBatteryOpen
+	WithErrors     int                  // active devices reporting error codes
+	OpenAnomalies  map[AnomalyCode]int  // open anomalies by code
 }
 
 // GatewayOverview is a gateway with its last snapshot, if any.

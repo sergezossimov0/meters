@@ -24,6 +24,7 @@ func NewOverview(gateways *Gateways, readings *Readings) *Overview {
 
 // Overview implements storage.OverviewRepository.
 func (o *Overview) Overview(_ context.Context, window time.Duration) (domain.Overview, error) {
-	devices, recent := o.readings.counts(time.Now().Add(-window))
-	return domain.Overview{Gateways: o.gateways.overview(), Devices: devices, RecentReadings: recent}, nil
+	out := o.readings.counts(time.Now().Add(-window))
+	out.Gateways = o.gateways.overview()
+	return out, nil
 }

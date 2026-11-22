@@ -246,4 +246,6 @@ func OverviewRepository(t *testing.T, newStores func(t *testing.T) OverviewStore
 			t.Errorf("recent readings in the last 200 ms = %d, %v; want 0", o.RecentReadings, err)
 		}
 	})
+
+	overviewCounts(t, newStores)
 }

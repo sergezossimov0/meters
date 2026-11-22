@@ -258,19 +258,35 @@ func (r *Readings) StoredReadings(serial string) []domain.Reading {
 	return slices.Clone(r.readings[d.ID])
 }
 
-// counts returns devices by status and readings received after since.
-func (r *Readings) counts(since time.Time) (map[domain.DeviceStatus]int, int) {
+// counts returns the device and reading part of the overview: devices by
+// status, readings received after since, active devices with a low charge or
+// with errors, open anomalies by code.
+func (r *Readings) counts(since time.Time) domain.Overview {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	devices := map[domain.DeviceStatus]int{}
+	o := domain.Overview{Devices: map[domain.DeviceStatus]int{}, OpenAnomalies: map[domain.AnomalyCode]int{}}
 	for _, d := range r.devices {
-		devices[d.Status]++
-	}
-	recent := 0
-	for _, t := range r.received {
-		if t.After(since) {
-			recent++
+		o.Devices[d.Status]++
+		st, ok := r.states[d.ID]
+		if !ok || d.Status != domain.DeviceActive {
+			continue
+		}
+		if st.BatteryPct != nil && *st.BatteryPct < domain.LowBatteryOpen {
+			o.LowBattery++
+		}
+		if st.ErrorCodes != nil && len(*st.ErrorCodes) > 0 {
+			o.WithErrors++
 		}
 	}
-	return devices, recent
+	for _, t := range r.received {
+		if t.After(since) {
+			o.RecentReadings++
+		}
+	}
+	for _, a := range r.anomalies {
+		if a.Status == domain.AnomalyOpen {
+			o.OpenAnomalies[a.Code]++
+		}
+	}
+	return o
 }

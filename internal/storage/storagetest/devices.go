@@ -20,7 +20,8 @@ type DeviceStores struct {
 	Readings   storage.ReadingRepository
 	Users      storage.UserRepository
 	MeterTypes storage.MeterTypeRepository
-	Fixture    IngestFixture // gateways and device lookup by serial
+	Anomalies  storage.AnomalyRepository // for AnomalyRepository; may be nil for DeviceRepository
+	Fixture    IngestFixture             // gateways and device lookup by serial
 }
 
 // deviceWorld is a prepared storage: a gateway, a subtype test_water (m3),

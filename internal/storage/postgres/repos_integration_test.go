@@ -167,14 +167,23 @@ func TestReadings_Contract(t *testing.T) {
 	})
 }
 
-func TestDevices_Contract(t *testing.T) {
-	pool := migratedPool(t)
-	storagetest.DeviceRepository(t, func(t *testing.T) storagetest.DeviceStores {
+// deviceStores empties the tables and returns the repositories over pool.
+func deviceStores(pool *pgxpool.Pool) func(t *testing.T) storagetest.DeviceStores {
+	return func(t *testing.T) storagetest.DeviceStores {
 		truncate(t, pool, "users, gateways, meter_types")
 		log := zap.NewNop()
 		return storagetest.DeviceStores{Devices: NewDevices(pool, log), Readings: NewReadings(pool, log),
-			Users: NewUsers(pool, log), MeterTypes: NewMeterTypes(pool, log), Fixture: readingsFixture{pool: pool}}
-	})
+			Users: NewUsers(pool, log), MeterTypes: NewMeterTypes(pool, log), Anomalies: NewAnomalies(pool, log),
+			Fixture: readingsFixture{pool: pool}}
+	}
+}
+
+func TestDevices_Contract(t *testing.T) {
+	storagetest.DeviceRepository(t, deviceStores(migratedPool(t)))
+}
+
+func TestAnomalies_Contract(t *testing.T) {
+	storagetest.AnomalyRepository(t, deviceStores(migratedPool(t)))
 }
 
 func TestGateways_HeartbeatRules(t *testing.T) {

@@ -36,20 +36,35 @@ func NewDevices(pool *pgxpool.Pool, log *zap.Logger) *Devices {
 
 const deviceSelect = `
 	SELECT d.id, d.serial, d.model, d.status, d.subtype_id, s.code, s.unit, d.owner_id, u.login,
-	       d.address, d.initial_value::text, d.gateway_id, d.created_at, d.activated_at
+	       d.address, d.initial_value::text, d.gateway_id, d.created_at, d.activated_at,
+	       st.battery_pct, st.rssi, st.error_codes, st.reported_at, st.updated_at
 	FROM devices d
 	LEFT JOIN meter_subtypes s ON s.id = d.subtype_id
-	LEFT JOIN users u ON u.id = d.owner_id`
+	LEFT JOIN users u ON u.id = d.owner_id
+	LEFT JOIN device_status st ON st.device_id = d.id`
 
 func scanDevice(row pgx.Row) (domain.Device, error) {
 	var (
 		d                                   domain.Device
 		code, unit, login, address, initial *string
+		battery, rssi                       *int
+		codes                               []string
+		reported, updated                   *time.Time
 	)
 	err := row.Scan(&d.ID, &d.Serial, &d.Model, &d.Status, &d.SubtypeID, &code, &unit, &d.OwnerID, &login,
-		&address, &initial, &d.GatewayID, &d.CreatedAt, &d.ActivatedAt)
+		&address, &initial, &d.GatewayID, &d.CreatedAt, &d.ActivatedAt,
+		&battery, &rssi, &codes, &reported, &updated)
 	if err != nil {
 		return domain.Device{}, err
+	}
+	if reported != nil { // a device_status row exists
+		if codes == nil {
+			codes = []string{}
+		}
+		d.State = &domain.DeviceStateRecord{
+			DeviceState: domain.DeviceState{BatteryPct: battery, RSSI: rssi, ErrorCodes: &codes},
+			ReportedAt:  *reported, UpdatedAt: *updated,
+		}
 	}
 	d.SubtypeCode, d.Unit, d.OwnerLogin, d.Address = deref(code), deref(unit), deref(login), deref(address)
 	if initial != nil {

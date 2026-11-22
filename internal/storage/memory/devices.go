@@ -46,7 +46,7 @@ func (d *Devices) List(_ context.Context, f storage.DeviceFilter) ([]domain.Devi
 	for _, dev := range d.r.devices {
 		if (f.OwnerID == nil || (dev.OwnerID != nil && *dev.OwnerID == *f.OwnerID)) &&
 			(f.Status == "" || dev.Status == f.Status) {
-			out = append(out, *dev)
+			out = append(out, d.withState(dev))
 		}
 	}
 	slices.SortFunc(out, func(a, b domain.Device) int { return cmp.Compare(a.ID, b.ID) })
@@ -61,7 +61,16 @@ func (d *Devices) ByID(_ context.Context, id int64, ownerID *int64) (domain.Devi
 	if !ok || (ownerID != nil && (dev.OwnerID == nil || *dev.OwnerID != *ownerID)) {
 		return domain.Device{}, domain.ErrNotFound
 	}
-	return *dev, nil
+	return d.withState(dev), nil
+}
+
+// withState copies the device with its stored state; the caller holds r.mu.
+func (d *Devices) withState(dev *domain.Device) domain.Device {
+	out := *dev
+	if rec, ok := d.r.states[dev.ID]; ok {
+		out.State = &rec
+	}
+	return out
 }
 
 // Approve implements storage.DeviceRepository. The subtype and the owner are
@@ -95,7 +104,7 @@ func (d *Devices) Approve(ctx context.Context, id int64, a domain.Approval) (dom
 	dev.Address = a.Address
 	dev.InitialValue = &initial
 	dev.ActivatedAt = &now
-	return *dev, nil
+	return d.withState(dev), nil
 }
 
 func (d *Devices) subtype(ctx context.Context, code string) (domain.MeterSubtype, error) {
@@ -139,7 +148,7 @@ func (d *Devices) SetStatus(_ context.Context, id int64, from, to domain.DeviceS
 		return domain.Device{}, domain.WrongStatusf("the device is %s, not %s", dev.Status, from)
 	}
 	dev.Status = to
-	return *dev, nil
+	return d.withState(dev), nil
 }
 
 // Readings implements storage.DeviceRepository.
