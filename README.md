@@ -4,71 +4,68 @@
 
 Сервер принимает от шлюзов пакеты показаний и heartbeat, проверяет и хранит показания, находит аномалии, считает абоненту расход и начисление за месяц. Шлюз-симулятор моделирует приборы, буферизует показания на диске и отправляет их через worker pool с повторами.
 
-## Разработка
+## Демонстрация (~15 минут)
 
-Нужен [mise](https://mise.jdx.dev): он ставит Go и golangci-lint нужных версий.
+С чистого клона до начисления за месяц. Нужны Docker, [mise](https://mise.jdx.dev), `curl`, `jq`, `openssl`, `python3`. Подробности каждого шага — в разделе «Запуск в Docker».
 
-```sh
-mise install          # Go 1.26, golangci-lint v2
-mise run build        # bin/server, bin/gateway
-mise run check        # lint + go test -race + build
-mise tasks            # все задачи
-```
-
-Интеграционные тесты поднимают PostgreSQL через testcontainers, поэтому нужен запущенный Docker:
-
-```sh
-mise run test-integration   # go test -race -tags=integration ./...
-mise run test-it 'TestBilling_Contract' ./internal/storage/postgres/   # выборочно, без кэша
-mise run test-coverage      # unit + интеграционные с -race, отчёт coverage.html; ниже 60 % — ошибка
-```
-
-Покрытие считается по unit- и интеграционным тестам вместе, как в CI: слой PostgreSQL проверяется на настоящей БД, а не моками. `scripts/coverage.sh` печатает итог и пять самых слабых пакетов; вспомогательные пакеты тестов (`storagetest`, `pgtest`) в итог не входят — это тестовый код без собственных тестов (`EXCLUDE=` — считать всё). На 2026-11-23: 93,3 % (без исключений — 71,2 %).
-
-### Тесты по требованиям ТЗ (п. 10.4)
-
-| Требование | Где проверяется |
-|---|---|
-| Проверка показаний и состояния прибора, `nil` и `[]` в `error_codes` | `domain`: `TestValidateBatch_ReadingChecks`, `TestValidateBatch_DeviceState`, `TestValidateBatch_NilVsEmptyErrorCodes`, `TestMergeState` |
-| Опорное показание, откат 100 → 90 → 91 | `domain`: `TestClassify`; `storagetest`: «decrease uses stored readings: roll-back 100 -> 90 -> 91 across batches», «decrease: one anomaly for a roll-back 100 -> 90 -> 91» |
-| Досылка старых показаний | `domain`: `TestClassify` («late reading …»); `storagetest`: «a late older state neither overwrites nor decides», «no_data closes on a fresh reading, not on a late old one» |
-| Правила аномалий, пороги 15/20 % | `domain`: `TestStateRules`, `TestStateChanges`, `TestNoDataChange`; `storagetest`: «low_battery: opens below 15, holds at 17, closes at 21, opens anew»; `worker`: `TestRunOnce_Cutoffs` |
-| Расход: сумма по дням = месяц, пропуск месяца, нет показаний | `domain`: `TestConsumption_DaysAddUpToTheMonth` (200 случайных историй с пропусками и откатами), `TestCountAt`; `service`: `TestDevices_Consumption`; на PostgreSQL — `TestDevices_Postgres` |
-| Начисление, half-up, нет тарифа | `domain`: `TestBuildBill`, `TestBuildBill_Total`; `service`: `TestBills`; на PostgreSQL — `TestBills_Postgres` |
-| Подпись `HashSHA256` | `sign`: `TestSum`, `TestVerify`; `middleware`: `TestVerifyRequest`, `TestSignResponse`, `TestSign_WithGzip`; `httpapi`: `TestGatewayGroup_Order` |
-| Приоритет конфигурации | `config`: `TestLoadServer_Priority`, `TestLoadGateway_FlagsAndEnv` |
-| `Heartbeat`: проверка и правила применения (повтор, меньший `seq`, смена `boot_id`, запоздавший снимок прошлого запуска) | `domain`: `TestHeartbeat_Validate`; `storagetest.HeartbeatRules`: «the table of spec 6.1», «parallel snapshots of one gateway: the highest seq stays» |
-| Хендлеры через `httptest` с подменой хранилища | весь `internal/httpapi/*_test.go`: роутер над memory-хранилищем, сбои — через сломанные сервисы (`Test…_InternalError`) |
-| Симулятор: буфер — сохранение, загрузка, атомарная запись | `gateway`: `TestSaveLoad_RoundTrip`, `TestSave_FailureKeepsOldFile`, `TestLoad_MissingDamagedUnknown` |
-| Симулятор: показания «в отправке» не попадают в параллельный пакет | `gateway`: `TestBuffer_InFlightIsNotTakenTwice`, `TestSender_PoolLimitAndExactlyOnce` |
-| Симулятор: реакция на `400`/`401`/`403`, повторы | `gateway`: `TestClient_NoRetryOn4xx`, `TestClient_RetriesServerErrors`, `TestSender_Outcomes`, `TestRun_WrongKeyKeepsReadings` |
-| Симулятор: ограничение worker pool | `gateway`: `TestSender_PoolLimitAndExactlyOnce`, `TestClient_ConcurrencyLimit` |
-| Симулятор: модельное время догоняет реальное и не обгоняет его | `gateway`: `TestClock_RunsFastThenCatchesUp`, `TestClock_NeverAhead` |
-| Гонки: два параллельных пакета с одним прибором, параллельный повтор `batch_id` | `storagetest`: «parallel batches for one new device create it once», «parallel repeats of one batch: one is processed, all answer the same», «parallel batches with decreases of one device: one anomaly»; PostgreSQL: `TestIngest_ParallelBatchesOneDevice`, `TestIngest_NoDeadlocks` |
-| `synctest`: повторы 1/3/5 с (шлюз и БД) | `retry`: `TestDo`, `TestDo_CancelDuringPause`; `gateway`: `TestClient_RecoversAfterTransientFailures`; `postgres`: `TestNewRetrier_LogsEachRetry` |
-| `synctest`: интервалы `-p`/`-r`, сохранение `-i` | `gateway`: `TestCollector_Run`, `TestHeartbeater_Run`, `TestSaver_Interval` |
-| `synctest`: «нет связи» после 3 пропущенных интервалов | `httpapi`: `TestGatewayList_Connection`; `domain`: `TestGatewayConnection` |
-| `synctest`: ускоренное время симулятора | `gateway`: `TestClock_*` |
-| `synctest`: graceful shutdown | `app`: `TestServeHTTP_ShutdownWaitsForInFlightRequest`, `TestServeHTTP_ShutdownTimeout`; `gateway`: `TestSender_Shutdown`, `TestHeartbeater_ShutdownIsNotAnError` |
-| Интеграционный тест приёма пакета с реальной БД | `postgres`: `TestReadings_Contract` (все контрактные тесты приёма на PostgreSQL), `TestIngest_ConnectionKilledMidTransaction`; сквозные — `TestDevices_Postgres`, `TestRun_Postgres` (весь сервер, два старта) |
-| Все тесты с `-race`, покрытие ≥ 60 % | `mise run check`, `mise run test-coverage`, CI (`scripts/coverage.sh`) |
-
-`time.Sleep` в тестах — внутри `synctest.Test` (виртуальное время). Исключения — интеграционные тесты, ждущие настоящую сеть или БД (`TestRun_Postgres`, `TestIngest_ConnectionKilledMidTransaction`): там `synctest` неприменим (п. 10.4).
-
-Если Docker работает не через `/var/run/docker.sock` (Rancher Desktop, Colima), укажите сокет в `mise.local.toml` (он не попадает в git):
-
-```toml
-[env]
-DOCKER_HOST = "unix:///Users/<you>/.rd/docker.sock"
-TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE = "/var/run/docker.sock"
-```
+1. **Настройки.** `cp .env.example .env` и замените все `change-me` (например, `openssl rand -hex 32`); добавьте строку `DEMO_PASSWORD=…` (не короче 8 байт) — пароль абонента `demo`.
+2. **Сервер.**
+   ```sh
+   mise install && mise run up
+   # сервер стартует несколько секунд (миграции): curl повторяет запрос, пока не ответит
+   curl -sS --retry 10 --retry-all-errors --retry-delay 1 -o /dev/null -w '%{http_code}\n' localhost:8080/ping   # → 200
+   ```
+   Миграции применены, первый администратор создан из `ADMIN_LOGIN`/`ADMIN_PASSWORD`.
+3. **Шлюзы.**
+   ```sh
+   mise run gateway-keys                    # печатает GATEWAY_1_KEY=… и GATEWAY_2_KEY=…: добавьте в .env (или замените прежние)
+   COMPOSE_PROFILES=gateways mise run up
+   ```
+   На `http://localhost:8080/` — два шлюза `online`, через несколько секунд — 100 приборов `pending`.
+4. **Одобрение — сразу, в первую минуту.**
+   ```sh
+   sleep 20 && mise run approve-devices   # 20 с — оба шлюза успевают прислать первые пакеты
+   # → approved 100, skipped 0, failed 0 (owner: demo)
+   ```
+   Шлюзы проходят 30 модельных суток за ~12 минут. Одобренные в первую минуту приборы успевают передать почти всю эту историю, и сервер находит на ней все аномалии. Если одобрили позже — история уже отброшена как `device_not_active`; повторите её сбросом томов шлюзов (раздел «Аномалии (демо)»).
+5. **Аномалии.** Через несколько минут на странице `/` в блоке «Открытые аномалии» появляются `decrease`, `low_battery` и `device_error` (у симулятора последние две сами открываются и закрываются). `no_data` у замолкшего прибора находит фоновый воркер — его надо запустить, когда **оба** шлюза догонят реальное время (~12 минут после шага 3; ориентируйтесь на строку в логе, а не на часы):
+   ```sh
+   docker compose logs gateway-1 gateway-2 | grep -c "model time caught up with real time"   # → 2; если меньше — подождите
+   docker compose restart server     # воркер делает проход сразу при старте
+   docker compose logs server | grep "no_data anomalies opened"   # → "devices":2
+   ```
+   Плановый проход — раз в 20 минут (`ANOMALY_INTERVAL=1200` в compose), но на него в демо лучше не рассчитывать: тикер считает по монотонным часам виртуальной машины Docker, а на macOS они отстают, когда Mac засыпает. Частый запуск воркера, как и перезапуск сервера раньше времени, тоже не годится: пока месячная история ещё в пути, последнее показание каждого прибора выглядит месячной давности (по ТЗ возраст считается по `measured_at`), и `no_data` открывается всем приборам (`"devices":100`). Свежие показания потом закроют эти аномалии, но закрытые тоже пересекаются с месяцем — начисление будет помечено целиком; исправляется только сбросом стенда (шаг 10).
+6. **Тарифы и начисление.**
+   ```sh
+   mise run demo-tariffs        # три тарифа с 2026-01-01 и таблица начисления demo за текущий месяц
+   ```
+   Внизу таблицы — `total …, needs_review true`: у тепла нет тарифа (`no_tariff`), у прибора с откатом (49-й каждого шлюза) — `decrease`, у замолкшего (50-й) — `no_data` (после перезапуска сервера в шаге 5). Скрипт можно запустить ещё раз — он только напечатает таблицу заново.
+7. **API глазами абонента.**
+   ```sh
+   mise run demo-customer
+   # → devices: 100 (active 100)
+   # → open anomalies: N (decrease 2, no_data 2, …)   low_battery/device_error — если открыты в этот момент
+   # → bill for YYYY-MM: total …, needs_review true, 100 lines   (total — как в шаге 6)
+   ```
+   То же вручную через `curl`:
+   ```sh
+   set -a; . ./.env; set +a
+   TOKEN=$(jq -n '{login: "demo", password: env.DEMO_PASSWORD}' |
+     curl -s localhost:8080/api/user/login -H 'Content-Type: application/json' -d @- | jq -r .token)
+   curl -s localhost:8080/api/devices -H "Authorization: Bearer $TOKEN" | jq 'length'                 # → 100
+   curl -s 'localhost:8080/api/anomalies?status=open' -H "Authorization: Bearer $TOKEN" | jq '[.[].code] | unique'
+   curl -s "localhost:8080/api/bills/$(TZ=Asia/Almaty date +%Y-%m)" -H "Authorization: Bearer $TOKEN" | jq '{total, needs_review}'
+   ```
+8. **Проверка стенда целиком.** `mise run smoke` → `all 109 checks passed`.
+9. **Связь со шлюзом.** `docker compose stop gateway-2` — через 30 с (3 интервала heartbeat) на `/` он `offline`; `docker compose start gateway-2` — снова `online`.
+10. **Остановить.** `mise run down` (данные остаются в томах). Начать с нуля: `docker compose --profile gateways down -v` — **удаляет базу и буферы шлюзов**; ключи шлюзов в `.env` после этого недействительны (шаг 3 заново).
 
 ## Запуск в Docker
 
 ```sh
 cp .env.example .env    # затем замените все change-me, например: openssl rand -hex 32
 mise run up             # docker compose up -d --build: PostgreSQL + сервер
-curl -i localhost:8080/ping
+curl -sS --retry 10 --retry-all-errors --retry-delay 1 -o /dev/null -w '%{http_code}\n' localhost:8080/ping   # → 200 (повторы — пока идут миграции)
 mise run down
 ```
 
@@ -120,6 +117,10 @@ mise run logs gateway-1                  # "batch sent" каждые 10 с
 
 Пока администратор не одобрит приборы, сервер держит их в статусе `pending` и отвечает на их показания `device_not_active` — шлюз удаляет такие показания из буфера.
 
+Кроме пакетов, каждые `-r` секунд шлюз отправляет heartbeat — полный снимок своего состояния: счётчики с момента старта, размер буфера, память, загрузку CPU, свободное место на диске (`gopsutil`), heap и число горутин (`runtime`). Метрики собираются отдельно, каждые `-p` секунд. При каждом старте у шлюза новый `boot_id`, а счётчики начинаются с нуля. Неотправленный heartbeat не копится: следующий снимок всё равно несёт те же итоги.
+
+Буфер шлюза хранится в томе (`/data/gateway-buffer.json`) вместе с модельным временем и показаниями счётчиков: после `docker compose restart gateway-1` шлюз продолжает с того же места, приборы не начинают счёт заново.
+
 ### Одобрение приборов (демо)
 
 ```sh
@@ -152,15 +153,11 @@ docker volume rm meters_gateway1 meters_gateway2   # удаляет буферы
 COMPOSE_PROFILES=gateways mise run up
 ```
 
-Серийные номера приборов выводятся из ключа шлюза, поэтому после сброса это те же одобренные приборы. За ~12 минут шлюзы досылают 30 модельных суток: сервер принимает историю, находит откат (`decrease`), циклы разряда (`low_battery`) и ошибок (`device_error`), а воркер — раз в 30 с (`ANOMALY_INTERVAL` в compose) — `no_data` у замолчавшего прибора. Смотреть — на странице `/` и в `GET /api/anomalies` (абонент `demo` или админ).
-
-Кроме пакетов, каждые `-r` секунд шлюз отправляет heartbeat — полный снимок своего состояния: счётчики с момента старта, размер буфера, память, загрузку CPU, свободное место на диске (`gopsutil`), heap и число горутин (`runtime`). Метрики собираются отдельно, каждые `-p` секунд. При каждом старте у шлюза новый `boot_id`, а счётчики начинаются с нуля. Неотправленный heartbeat не копится: следующий снимок всё равно несёт те же итоги.
-
-Буфер шлюза хранится в томе (`/data/gateway-buffer.json`) вместе с модельным временем и показаниями счётчиков: после `docker compose restart gateway-1` шлюз продолжает с того же места, приборы не начинают счёт заново.
+Серийные номера приборов выводятся из ключа шлюза, поэтому после сброса это те же одобренные приборы. За ~12 минут шлюзы досылают 30 модельных суток: сервер принимает историю, находит откат (`decrease`), циклы разряда (`low_battery`) и ошибок (`device_error`). `no_data` у замолчавшего прибора находит воркер — запустите его перезапуском сервера, когда оба шлюза напишут в лог `model time caught up with real time` (как в шаге 5 «Демонстрации»). Если плановый проход воркера (раз в 20 минут, `ANOMALY_INTERVAL` в compose) придётся на досылку истории, `no_data` откроется всем приборам — тогда начать с нуля. Смотреть — на странице `/` и в `GET /api/anomalies` (абонент `demo` или админ).
 
 ### Страница состояния
 
-`http://localhost:8080/` — HTML-страница без авторизации (персональных данных на ней нет): шлюзы со статусом связи, временем последнего heartbeat, uptime, буфером, счётчиками и метриками хоста; приборы по статусам; число показаний за последний час.
+`http://localhost:8080/` — HTML-страница без авторизации (персональных данных на ней нет): шлюзы со статусом связи, временем последнего heartbeat, uptime, буфером, счётчиками и метриками хоста; приборы по статусам, с низким зарядом и с ошибками; открытые аномалии по кодам; число показаний за последний час.
 
 Статус связи шлюза:
 - `blocked` — заблокирован администратором;
@@ -184,7 +181,7 @@ bin/server
 
 ## API
 
-Ошибки возвращаются как `{"error": "..."}`. Защищённые методы требуют заголовок `Authorization: Bearer <token>`: без него или с плохим токеном — `401`, не та роль — `403`.
+Служебные: `GET /ping` — `200`, если база доступна, иначе `500`; `GET /` — страница состояния (без авторизации). Ошибки возвращаются как `{"error": "..."}`. Защищённые методы требуют заголовок `Authorization: Bearer <token>`: без него или с плохим токеном — `401`, не та роль — `403`.
 
 ```sh
 # Регистрация абонента: сразу возвращает токен; логин занят — 409
@@ -232,6 +229,8 @@ curl -s localhost:8080/api/admin/devices/7/approve -H "Authorization: Bearer $AD
 
 # Отклонить / заблокировать / разблокировать: повтор — не ошибка, недопустимый переход — 409
 curl -s -X POST localhost:8080/api/admin/devices/7/block -H "Authorization: Bearer $ADMIN_TOKEN"
+curl -s -X POST localhost:8080/api/admin/devices/7/unblock -H "Authorization: Bearer $ADMIN_TOKEN"
+curl -s -X POST localhost:8080/api/admin/devices/8/reject -H "Authorization: Bearer $ADMIN_TOKEN"   # только pending
 
 # Показания за [from, to), RFC 3339, не больше 366 суток
 curl -s 'localhost:8080/api/devices/7/readings?from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00Z' -H "Authorization: Bearer $TOKEN"
@@ -269,14 +268,14 @@ curl -s -X POST localhost:8080/api/admin/anomalies/12/resolve -H "Authorization:
 - Правила работают только для `active`-приборов. Пока по прибору открыта аномалия с кодом, новая с тем же кодом не создаётся.
 - `started_at` — начало проблемы (время показания, состояния, последнего показания перед молчанием), а не момент обнаружения.
 - Администратор может закрыть аномалию любого кода; если условие сохраняется, правило откроет новую.
-- Воркер работает в процессе сервера: сразу при старте и раз в `ANOMALY_INTERVAL` секунд (по умолчанию 600, на стенде 30). Он же удаляет записи об обработанных пакетах старше `BATCH_RETENTION_DAYS` (7 дней): после этого тот же `batch_id` обрабатывается заново.
+- Воркер работает в процессе сервера: сразу при старте и раз в `ANOMALY_INTERVAL` секунд (по умолчанию 600, на стенде 1200 — см. «Демонстрация», шаг 5). Он же удаляет записи об обработанных пакетах старше `BATCH_RETENTION_DAYS` (7 дней): после этого тот же `batch_id` обрабатывается заново.
 
 ### Тарифы и начисление
 
 ```sh
 # Тариф (только admin): цена за единицу подтипа с даты valid_from; цена — строка, до 10 цифр до точки и 4 после
-curl -s -X POST localhost:8080/api/admin/tariffs -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -d '{"subtype_code":"cold_water","price":"180","valid_from":"2026-01-01"}'
+curl -s localhost:8080/api/admin/tariffs -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"subtype_code":"cold_water","price":"180","valid_from":"2026-01-01"}'
 # → 201 {"id":1,"subtype_code":"cold_water","unit":"m3","price":"180.00","valid_from":"2026-01-01"}
 #   400 — формат, 409 — у подтипа уже есть тариф с этой даты, 422 — нет подтипа
 
@@ -360,7 +359,7 @@ curl -s localhost:8080/gateway/v1/heartbeat -H 'Content-Type: application/json' 
 
 `openssl dgst -hmac` получает ключ в аргументах командной строки, и его видно в `ps`. Для примера это допустимо; `scripts/smoke.sh` считает подпись через `python3` и берёт ключ из окружения.
 
-- **Незнакомый серийный номер** становится прибором в статусе `pending`. Его показания отклоняются с причиной `device_not_active`, пока администратор не одобрит прибор (L5).
+- **Незнакомый серийный номер** становится прибором в статусе `pending`. Его показания отклоняются с причиной `device_not_active`, пока администратор не одобрит прибор.
 - **Повтор `batch_id`** от того же шлюза возвращает сохранённый ответ и ничего не записывает.
 - **Причины отказа** в `rejected`: `future_ts`, `too_old`, `invalid_value`, `device_not_active`, `device_blocked`, `invalid_status` (`index: -1`). `index` — позиция показания в массиве `readings` элемента.
 - **`400` на весь пакет:**
@@ -370,6 +369,90 @@ curl -s localhost:8080/gateway/v1/heartbeat -H 'Content-Type: application/json' 
   - неверный `batch_id`, `device_serial` или `model`.
 - **Неизвестные поля** в JSON шлюза игнорируются.
 
+## Разработка
+
+Нужен [mise](https://mise.jdx.dev): он ставит Go и golangci-lint нужных версий.
+
+```sh
+mise install          # Go 1.26, golangci-lint v2
+mise run build        # bin/server, bin/gateway
+mise run check        # lint + go test -race + build
+mise tasks            # все задачи
+```
+
+Интеграционные тесты поднимают PostgreSQL через testcontainers, поэтому нужен запущенный Docker:
+
+```sh
+mise run test-integration   # go test -race -tags=integration ./...
+mise run test-it 'TestBilling_Contract' ./internal/storage/postgres/   # выборочно, без кэша
+mise run test-coverage      # unit + интеграционные с -race, отчёт coverage.html; ниже 60 % — ошибка
+```
+
+Покрытие считается по unit- и интеграционным тестам вместе, как в CI: слой PostgreSQL проверяется на настоящей БД, а не моками. `scripts/coverage.sh` печатает итог и пять самых слабых пакетов; вспомогательные пакеты тестов (`storagetest`, `pgtest`) в итог не входят — это тестовый код без собственных тестов (`EXCLUDE=` — считать всё). На 2026-11-23: 93,3 % (без исключений — 71,2 %).
+
+### Тесты по требованиям ТЗ (п. 10.4)
+
+| Требование | Где проверяется |
+|---|---|
+| Проверка показаний и состояния прибора, `nil` и `[]` в `error_codes` | `domain`: `TestValidateBatch_ReadingChecks`, `TestValidateBatch_DeviceState`, `TestValidateBatch_NilVsEmptyErrorCodes`, `TestMergeState` |
+| Опорное показание, откат 100 → 90 → 91 | `domain`: `TestClassify`; `storagetest`: «decrease uses stored readings: roll-back 100 -> 90 -> 91 across batches», «decrease: one anomaly for a roll-back 100 -> 90 -> 91» |
+| Досылка старых показаний | `domain`: `TestClassify` («late reading …»); `storagetest`: «a late older state neither overwrites nor decides», «no_data closes on a fresh reading, not on a late old one» |
+| Правила аномалий, пороги 15/20 % | `domain`: `TestStateRules`, `TestStateChanges`, `TestNoDataChange`; `storagetest`: «low_battery: opens below 15, holds at 17, closes at 21, opens anew»; `worker`: `TestRunOnce_Cutoffs` |
+| Расход: сумма по дням = месяц, пропуск месяца, нет показаний | `domain`: `TestConsumption_DaysAddUpToTheMonth` (200 случайных историй с пропусками и откатами), `TestCountAt`; `service`: `TestDevices_Consumption`; на PostgreSQL — `TestDevices_Postgres` |
+| Начисление, half-up, нет тарифа | `domain`: `TestBuildBill`, `TestBuildBill_Total`; `service`: `TestBills`; на PostgreSQL — `TestBills_Postgres` |
+| Подпись `HashSHA256` | `sign`: `TestSum`, `TestVerify`; `middleware`: `TestVerifyRequest`, `TestSignResponse`, `TestSign_WithGzip`; `httpapi`: `TestGatewayGroup_Order` |
+| Приоритет конфигурации | `config`: `TestLoadServer_Priority`, `TestLoadGateway_FlagsAndEnv` |
+| `Heartbeat`: проверка и правила применения (повтор, меньший `seq`, смена `boot_id`, запоздавший снимок прошлого запуска) | `domain`: `TestHeartbeat_Validate`; `storagetest.HeartbeatRules`: «the table of spec 6.1», «parallel snapshots of one gateway: the highest seq stays» |
+| Хендлеры через `httptest` с подменой хранилища | весь `internal/httpapi/*_test.go`: роутер над memory-хранилищем, сбои — через сломанные сервисы (`Test…_InternalError`) |
+| Симулятор: буфер — сохранение, загрузка, атомарная запись | `gateway`: `TestSaveLoad_RoundTrip`, `TestSave_FailureKeepsOldFile`, `TestLoad_MissingDamagedUnknown` |
+| Симулятор: показания «в отправке» не попадают в параллельный пакет | `gateway`: `TestBuffer_InFlightIsNotTakenTwice`, `TestSender_PoolLimitAndExactlyOnce` |
+| Симулятор: реакция на `400`/`401`/`403`, повторы | `gateway`: `TestClient_NoRetryOn4xx`, `TestClient_RetriesServerErrors`, `TestSender_Outcomes`, `TestRun_WrongKeyKeepsReadings` |
+| Симулятор: ограничение worker pool | `gateway`: `TestSender_PoolLimitAndExactlyOnce`, `TestClient_ConcurrencyLimit` |
+| Симулятор: модельное время догоняет реальное и не обгоняет его | `gateway`: `TestClock_RunsFastThenCatchesUp`, `TestClock_NeverAhead` |
+| Гонки: два параллельных пакета с одним прибором, параллельный повтор `batch_id` | `storagetest`: «parallel batches for one new device create it once», «parallel repeats of one batch: one is processed, all answer the same», «parallel batches with decreases of one device: one anomaly»; PostgreSQL: `TestIngest_ParallelBatchesOneDevice`, `TestIngest_NoDeadlocks` |
+| `synctest`: повторы 1/3/5 с (шлюз и БД) | `retry`: `TestDo`, `TestDo_CancelDuringPause`; `gateway`: `TestClient_RecoversAfterTransientFailures`; `postgres`: `TestNewRetrier_LogsEachRetry` |
+| `synctest`: интервалы `-p`/`-r`, сохранение `-i` | `gateway`: `TestCollector_Run`, `TestHeartbeater_Run`, `TestSaver_Interval` |
+| `synctest`: «нет связи» после 3 пропущенных интервалов | `httpapi`: `TestGatewayList_Connection`; `domain`: `TestGatewayConnection` |
+| `synctest`: ускоренное время симулятора | `gateway`: `TestClock_*` |
+| `synctest`: graceful shutdown | `app`: `TestServeHTTP_ShutdownWaitsForInFlightRequest`, `TestServeHTTP_ShutdownTimeout`; `gateway`: `TestSender_Shutdown`, `TestHeartbeater_ShutdownIsNotAnError` |
+| Интеграционный тест приёма пакета с реальной БД | `postgres`: `TestReadings_Contract` (все контрактные тесты приёма на PostgreSQL), `TestIngest_ConnectionKilledMidTransaction`; сквозные — `TestDevices_Postgres`, `TestRun_Postgres` (весь сервер, два старта) |
+| Все тесты с `-race`, покрытие ≥ 60 % | `mise run check`, `mise run test-coverage`, CI (`scripts/coverage.sh`) |
+
+`time.Sleep` в тестах — внутри `synctest.Test` (виртуальное время). Исключения — интеграционные тесты, ждущие настоящую сеть или БД (`TestRun_Postgres`, `TestIngest_ConnectionKilledMidTransaction`): там `synctest` неприменим (п. 10.4).
+
+Если Docker работает не через `/var/run/docker.sock` (Rancher Desktop, Colima), укажите сокет в `mise.local.toml` (он не попадает в git):
+
+```toml
+[env]
+DOCKER_HOST = "unix:///Users/<you>/.rd/docker.sock"
+TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE = "/var/run/docker.sock"
+```
+
+## Соответствие курсу «Сервис сбора метрик и алертинга» (п. 11 ТЗ)
+
+Агент курса — шлюз-симулятор `cmd/gateway`, сервер курса — `cmd/server`.
+
+| Инкремент | Технология | Где в коде |
+|---|---|---|
+| 1 | Хранилище за интерфейсом, `MemStorage`; виды метрик gauge/counter | `internal/storage/storage.go` (интерфейсы), `internal/storage/memory`; `internal/domain/heartbeat.go`: поля снимка — gauge, `totals` — counter накопительным итогом |
+| 2 | Агент: `runtime`, опрос и отправка с интервалами; DI, unit-тесты | `cmd/gateway`, `internal/gateway/metrics.go` (`runtime`), `stats.go` (`Collector`, `-p`), `heartbeat.go` и `sender.go` (`-r`); зависимости — через конструкторы |
+| 3 | Роутер; HTML-страница | `internal/httpapi/router.go` (`chi`), `index.go`, `templates/index.html` |
+| 4–5 | Флаги, переменные окружения, приоритет env над флагом | `internal/config` (`load.go`, `server.go`, `gateway.go`); `TestLoadServer_Priority` |
+| 6 | Логирование запросов middleware на `zap` | `internal/logger` |
+| 7 | JSON, структура метрик | весь API (`internal/httpapi`); heartbeat — типизированный `domain.Heartbeat` |
+| 8 | gzip на клиенте и сервере (JSON и HTML) | `internal/httpapi/middleware/gzip.go`; `internal/gateway/client.go` (сжимает запросы, принимает сжатые ответы) |
+| 9 | Сохранение в файл по интервалу, восстановление (`-i`, `-f`, `-restore`) | буфер шлюза: `internal/gateway/store.go`, `buffer.go` |
+| 10 | PostgreSQL, `GET /ping` | `internal/storage/postgres/postgres.go`, `ping` в `router.go` |
+| 11 | Хранение в PostgreSQL, миграции | `migrations/` (`goose`, встроены в бинарник), `postgres.Migrate` |
+| 12 | Батчи в одной транзакции, без гонок | `internal/storage/postgres/readings.go` (`IngestBatch`), `gateways.go` (`ApplyHeartbeat` — условный upsert одним оператором); тесты с `-race`, `TestIngest_ParallelBatchesOneDevice` |
+| 13 | Повторы 1/3/5 с, класс 08, `pgerrcode` | `internal/retry`, `internal/storage/postgres/retry.go` (`IsRetryable`), `internal/gateway/client.go` |
+| 14 | `HashSHA256` в запросе и ответе, ключ `-k`/`KEY` | `internal/sign`, `internal/httpapi/middleware/sign.go`, `internal/gateway/client.go` |
+| 15 | Горутины, worker pool, `RATE_LIMIT` (`-l`), `gopsutil` | `internal/gateway/sender.go` (worker pool), `client.go` (семафор `-l`), `metrics.go` (`gopsutil`: память, CPU по ядрам, диск) |
+
+Отличия от курса:
+- **Формат метрик:** вместо `[]Metrics` с `delta` — типизированный снимок `Heartbeat` с накопительными счётчиками. Прирост не идемпотентен (потерянный ответ и повтор удвоили бы счётчик), свободная схема «имя — значение» не защищает от опечаток, а `CPUutilization1…N` — массив, разложенный по именам. Сервер применяет снимок по `boot_id`/`seq`/`sent_at` (раздел «API шлюзов»).
+- **Нет цепочки «БД → файл → память» на сервере:** без PostgreSQL сервер учёта работать не может. Хранилище в памяти используется в тестах, сохранение в файл — в шлюзе, где оно нужно по смыслу.
+
 ## Структура
 
 | Путь | Что внутри |
@@ -377,10 +460,10 @@ curl -s localhost:8080/gateway/v1/heartbeat -H 'Content-Type: application/json' 
 | `cmd/server`, `cmd/gateway` | точки входа: `run(ctx)`, graceful shutdown по SIGINT/SIGTERM |
 | `internal/config` | флаги и переменные окружения, валидация, маскирование секретов |
 | `internal/logger` | zap и middleware логирования запросов |
-| `internal/httpapi` | роутер chi, хендлеры `/api`, `/gateway/v1`, `/ping`, страница `/`; `middleware` — gzip, лимит тела, JWT и роли, ключ шлюза, подпись `HashSHA256` |
+| `internal/httpapi` | (в п. 10.5 ТЗ — `internal/http`; имя `httpapi` не путается с `net/http` при импорте) роутер chi, хендлеры `/api`, `/gateway/v1`, `/ping`, страница `/`; `middleware` — gzip, лимит тела, JWT и роли, ключ шлюза, подпись `HashSHA256` |
 | `internal/app` | жизненный цикл HTTP-сервера, коды выхода |
-| `internal/domain` | сущности и правила: логин, пароль, коды справочника, значение показания, проверка пакета, опорное показание и `decrease`, heartbeat и его проверка, статус связи шлюза, жизненный цикл прибора, отсчёт и расход по периодам, правила аномалий и состояния прибора; ошибки домена |
-| `internal/service` | сценарии: регистрация, вход, первый админ, справочник типов, шлюзы и их ключи, приём пакетов, приборы (одобрение, статусы, показания, расход), аномалии |
+| `internal/domain` | сущности и правила: логин, пароль, коды справочника, значение показания, проверка пакета, опорное показание и `decrease`, heartbeat и его проверка, статус связи шлюза, жизненный цикл прибора, отсчёт и расход по периодам, правила аномалий и состояния прибора, тарифы, месяц и начисление (half-up, `needs_review`); ошибки домена |
+| `internal/service` | сценарии: регистрация, вход, первый админ, справочник типов, шлюзы и их ключи, приём пакетов, приборы (одобрение, статусы, показания, расход), аномалии, тарифы и начисление |
 | `internal/worker` | фоновый воркер сервера: `no_data`, очистка `gateway_batches` |
 | `internal/auth` | пароли bcrypt, токены HS256 |
 | `internal/sign` | HMAC-SHA256 для подписи запросов и ответов шлюзов |
@@ -390,5 +473,7 @@ curl -s localhost:8080/gateway/v1/heartbeat -H 'Content-Type: application/json' 
 | `scripts/smoke.sh` | проверка запущенного стенда |
 | `scripts/gateway-keys.sh` | регистрация двух шлюзов стенда, печать их ключей |
 | `scripts/approve-devices.sh` | демо: одобрение всех `pending`-приборов на абонента `demo` |
-| `scripts/demo-tariffs.sh` | демо: тарифы на подтипы приборов симулятора (кроме тепла) |
+| `scripts/demo-tariffs.sh` | демо: тарифы на подтипы приборов симулятора (кроме тепла), печать начисления `demo` |
+| `scripts/demo-customer.sh` | демо: API глазами абонента `demo` — приборы, открытые аномалии, начисление за месяц (только чтение) |
+| `scripts/coverage.sh` | порог покрытия для CI и `mise run test-coverage` |
 | `migrations` | SQL-миграции, встроены в бинарник |

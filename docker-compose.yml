@@ -54,9 +54,13 @@ services:
       ADMIN_LOGIN: ${ADMIN_LOGIN:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       TIMEZONE: ${TIMEZONE:-Asia/Almaty}
-      # Every 30 s instead of 600: on the stand no_data shows up quickly
-      # (spec п. 8.1: "for a demonstration — less").
-      ANOMALY_INTERVAL: ${ANOMALY_INTERVAL:-30}
+      # 20 min instead of 600 s on purpose. The worker runs at start (no
+      # active devices yet on a fresh stand) and then after the gateways have
+      # caught up with real time (~12 min of backfill). A shorter interval
+      # opens no_data for every device while their month of history is still
+      # arriving: the last reading looks a month old (spec п. 8.1 counts by
+      # measured_at), and billing then flags the whole month.
+      ANOMALY_INTERVAL: ${ANOMALY_INTERVAL:-1200}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       - "127.0.0.1:8080:8080"

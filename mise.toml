@@ -134,6 +134,13 @@ set -a; . ./.env; set +a
 scripts/demo-tariffs.sh
 '''
 
+[tasks.demo-customer]
+description = "Demo: the customer API as demo sees it — devices, open anomalies, bill for this month (reads DEMO_PASSWORD from .env)"
+run = '''
+set -a; . ./.env; set +a
+scripts/demo-customer.sh
+'''
+
 [tasks.logs]
 description = "Follow the logs of the Docker services (e.g. mise run logs gateway-1)"
 run = "docker compose logs -f --tail=50"
