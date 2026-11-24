@@ -5,20 +5,24 @@
 # readings and consumption (L5); device state and anomalies (L6); tariffs
 # and monthly bills (L7). Exits non-zero on the first failure.
 #
-#   set -a; . ./.env; set +a        # ADMIN_LOGIN, ADMIN_PASSWORD, KEY
-#   scripts/smoke.sh                # BASE_URL defaults to http://localhost:8080
+#   ( set -a; . ./.env; set +a; scripts/smoke.sh )
+#
+# .env gives ADMIN_LOGIN, ADMIN_PASSWORD and KEY; the subshell keeps them
+# out of the calling shell. BASE_URL defaults to http://localhost:8080.
 #
 # KEY must be the server's HashSHA256 key; empty means the server runs
 # without signing, and the signature checks are skipped.
 #
-# Needs curl, jq, openssl and python3 (HMAC with the key taken from the
-# environment). Passwords, tokens and keys never appear on a command line
-# (they would be visible in ps): request bodies and the Authorization and
-# X-Gateway-Key headers go through files in a private temp directory; jq
-# and python3 read secrets from the environment. Each run registers a new
-# customer (random password), adds one subtype (smoke_<time>) to "gas",
-# creates a gateway smoke-<time> and a device SMOKE-<time>, approved for the
-# customer and holding one reading, and a second customer smoke-<time>-b;
+# Needs curl, jq, openssl, and go when KEY is set: the HMAC helper
+# scripts/hmac.go is built into the temp directory, because openssl takes an
+# HMAC key only as an argument. Passwords, tokens and keys never appear on a
+# command line (they would be visible in ps): request bodies and the
+# Authorization and X-Gateway-Key headers go through files in a private temp
+# directory; jq and the helper read secrets from the environment. Each run
+# registers a new customer (random password), adds one subtype
+# (smoke_<time>) to "gas", creates a gateway smoke-<time> and a device
+# SMOKE-<time>, approved for the customer and holding one reading, and a
+# second customer smoke-<time>-b;
 # the gateway's heartbeat makes it "online" on the status page for 30 s.
 # L7 adds a second device SMOKE-<time>-2 of the subtype smoke_<time> and a
 # tariff of that subtype from 2000-01-01: the subtype is new on each run, so
@@ -27,7 +31,7 @@
 set -euo pipefail
 
 BASE_URL=${BASE_URL:-http://localhost:8080}
-: "${ADMIN_LOGIN:?set ADMIN_LOGIN (e.g. set -a; . ./.env; set +a)}"
+: "${ADMIN_LOGIN:?set ADMIN_LOGIN (run it as shown in the header)}"
 : "${ADMIN_PASSWORD:?set ADMIN_PASSWORD}"
 export ADMIN_LOGIN ADMIN_PASSWORD
 KEY=${KEY:-}
@@ -36,6 +40,10 @@ export KEY
 umask 077
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/smoke.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+
+if [ -n "$KEY" ]; then
+	go build -o "$tmp/hmac" "$(dirname "$0")/hmac.go" || { echo "error: cannot build scripts/hmac.go (needs go)" >&2; exit 1; }
+fi
 
 run_id=$(date +%s)
 CUSTOMER_LOGIN="smoke-$run_id"
@@ -135,8 +143,7 @@ fi
 
 # sign FILE — hex HMAC-SHA256 of the file with $KEY (read from the environment).
 sign() {
-	python3 -I -c 'import hashlib, hmac, os, sys
-print(hmac.new(os.environb[b"KEY"], sys.stdin.buffer.read(), hashlib.sha256).hexdigest())' <"$1"
+	"$tmp/hmac" <"$1"
 }
 
 # gw_send MODE [PATH FILE] — POSTs FILE (default $tmp/batch) to PATH
@@ -247,7 +254,9 @@ heartbeat() {
 		runtime: {heap_alloc_bytes: 1048576, goroutines: 10}
 	}' >"$tmp/hb"
 }
-boot_id=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
+# A random UUID v4 (RFC 9562): version 4, variant 10xx.
+h=$(openssl rand -hex 16)
+boot_id="${h:0:8}-${h:8:4}-4${h:13:3}-$(printf %x $((0x${h:16:1} & 3 | 8)))${h:17:3}-${h:20:12}"
 
 call GET "/api/admin/gateways/$gw_id/status" "$admin"
 expect 404 "status before the first heartbeat"

@@ -1,12 +1,12 @@
 # meters
 
-Сбор показаний приборов учёта (вода, газ, электроэнергия, тепло): шлюз-симулятор → сервер → PostgreSQL. Выпускной проект курса Go.
+Сбор показаний приборов учёта (вода, газ, электроэнергия, тепло): шлюз-симулятор → сервер → PostgreSQL.
 
 Сервер принимает от шлюзов пакеты показаний и heartbeat, проверяет и хранит показания, находит аномалии, считает абоненту расход и начисление за месяц. Шлюз-симулятор моделирует приборы, буферизует показания на диске и отправляет их через worker pool с повторами.
 
-## Демонстрация (~15 минут)
+## Демонстрация
 
-С чистого клона до начисления за месяц. Нужны Docker, [mise](https://mise.jdx.dev), `curl`, `jq`, `openssl`, `python3`. Подробности каждого шага — в разделе «Запуск в Docker».
+С чистого клона до начисления за месяц. Нужны Docker, [mise](https://mise.jdx.dev), `curl`, `jq`, `openssl` (Go ставит mise: им `mise run smoke` на шаге 8 собирает хелпер подписи `scripts/hmac.go`). Подробности каждого шага — в разделе «Запуск в Docker».
 
 1. **Настройки.** `cp .env.example .env` и замените все `change-me` (например, `openssl rand -hex 32`); добавьте строку `DEMO_PASSWORD=…` (не короче 8 байт) — пароль абонента `demo`.
 2. **Сервер.**
@@ -60,6 +60,90 @@
 9. **Связь со шлюзом.** `docker compose stop gateway-2` — через 30 с (3 интервала heartbeat) на `/` он `offline`; `docker compose start gateway-2` — снова `online`.
 10. **Остановить.** `mise run down` (данные остаются в томах). Начать с нуля: `docker compose --profile gateways down -v` — **удаляет базу и буферы шлюзов**; ключи шлюзов в `.env` после этого недействительны (шаг 3 заново).
 
+## Поток показаний: от прибора до базы
+
+### Конвейер
+
+Две независимые петли: показания **рождаются** по модельному времени (опрос раз в `POLL_INTERVAL` = 2 с), а **уходят** на сервер по реальному таймеру (`REPORT_INTERVAL` = 10 с). Между ними — буфер в памяти, поэтому недоступный сервер не теряет показаний, а перезапуск шлюза теряет не больше, чем набралось после последнего сохранения файла.
+
+```mermaid
+flowchart TB
+    subgraph GW["Шлюз-симулятор · cmd/gateway · internal/gateway"]
+        direction TB
+        CLK["Clock<br/>старт на BACKFILL=30 сут в прошлом<br/>SPEED=3600: 1 с = 1 модельный час"]
+        POLL["poll · каждые 2 с<br/>Source.Poll → Fleet.Poll<br/>по показанию за каждый целый модельный час:<br/>значение, батарея, RSSI, коды ошибок"]
+        BUF[("Buffer в памяти<br/>свободные | «в отправке» под batch_id")]
+        FILE[("/data/gateway-buffer.json<br/>Saver: раз в 300 с, атомарно<br/>при старте RESTORE → Load")]
+        SND["Sender · каждые 10 с<br/>Take(до 1000 свободных) → batch_id<br/>воркеры RATE_LIMIT=2"]
+        CLI["Client.SendBatch<br/>JSON → HMAC-SHA256 → gzip<br/>X-Gateway-Key, повторы"]
+        HB["Heartbeater · каждые 10 с<br/>метрики хоста, буфер, счётчики"]
+        CLK --> POLL -->|Add| BUF
+        BUF -.->|снапшот| FILE
+        FILE -.->|после рестарта| BUF
+        BUF -->|Take| SND --> CLI
+    end
+
+    subgraph SRV["Сервер · cmd/server"]
+        direction TB
+        MW["logger → Compress → Decompress<br/>SignResponse → GatewayAuth → VerifyRequest<br/>401 / 403 / 400 — тоже подписаны"]
+        ING["service.Ingest<br/>ValidateBatch: формат, future_ts, too_old"]
+        TX["Readings.IngestBatch · одна транзакция<br/>1 gateway_batches: повтор batch_id → прежний ответ<br/>2 новые серийники → devices pending<br/>3 FOR UPDATE приборов по id<br/>4 pending / blocked → rejected<br/>5 Classify → INSERT unnest … ON CONFLICT<br/>6 device_status + аномалии<br/>7 ответ в gateway_batches → COMMIT"]
+        WRK["worker · ANOMALY_INTERVAL<br/>no_data: последнее measured_at старше 48 ч<br/>чистка gateway_batches"]
+        MW --> ING --> TX
+    end
+
+    DB[("PostgreSQL<br/>readings · devices · device_status<br/>anomalies · gateway_batches")]
+
+    CLI ==>|"POST /gateway/v1/readings"| MW
+    HB -->|"POST /gateway/v1/heartbeat"| MW
+    TX --> DB
+    WRK --> DB
+    TX ==>|"200 {accepted, duplicates, rejected} + подпись"| CLI
+    CLI -->|"Ack / Release"| BUF
+```
+
+### Судьба одного пакета
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Buffer
+    participant S as Sender / Client
+    participant H as Сервер (middleware)
+    participant T as IngestBatch (транзакция)
+
+    S->>B: Take(1000): свободные → «в отправке», batch_id = gw-000042
+    S->>H: POST /gateway/v1/readings (gzip, HashSHA256, X-Gateway-Key)
+    H->>H: ключ шлюза → подпись тела
+    H->>T: проверенный пакет
+    T->>T: INSERT gateway_batches(gw-000042)
+    alt новый batch_id
+        T->>T: приборы, FOR UPDATE, Classify, INSERT readings, аномалии
+    else повтор (ответ потерялся в сети)
+        T->>T: вернуть сохранённый ответ, ничего не писать
+    end
+    T-->>H: accepted / duplicates / rejected
+    H-->>S: 200 + HashSHA256 ответа
+    S->>S: проверка подписи ответа
+    alt 200 или «ядовитый» 400 / 413
+        S->>B: Ack — показания удалены из буфера
+    else сеть, 5xx, 401, 403, остановка
+        S->>B: Release — снова свободны, раунд прерван до следующего тика
+        Note over B,S: следующий раунд соберёт их под новым batch_id —<br/>дубли отсечёт ON CONFLICT в readings
+    end
+```
+
+**Почему не теряется и не дублируется:**
+
+| Риск | Защита | Где |
+|---|---|---|
+| Сервер недоступен | показания остаются в буфере, раунд прерывается до следующего тика | `internal/gateway/sender.go` |
+| Шлюз перезапущен | буфер — включая «в отправке» — и состояние приборов в файле, запись атомарная | `internal/gateway/store.go` |
+| Ответ потерялся, тот же пакет пришёл снова | `batch_id` в `gateway_batches` → сохранённый ответ | `internal/storage/postgres/readings.go`, шаг 1 |
+| Те же показания в новом пакете | уникальный ключ `readings` + `ON CONFLICT DO NOTHING` → `duplicates` | там же, шаг 5 |
+| Два пакета об одном приборе параллельно | `FOR UPDATE` приборов в порядке `id` — без дедлоков | там же, шаг 3 |
+| Подмена или порча данных | HMAC-SHA256 тела в обе стороны, ключ шлюза хранится как `sha256` | `internal/sign`, `internal/httpapi/middleware` |
+
 ## Запуск в Docker
 
 ```sh
@@ -90,7 +174,7 @@ PGPASSWORD="$POSTGRES_PASSWORD" psql -h localhost -U meters -d meters   # лок
 - состояние прибора в списке, `low_battery` и `device_error` открываются и закрываются самим прибором, `decrease` — откатом, другой абонент их не видит, закрывает `decrease` только админ (`403` абоненту, повтор — `200`), блок аномалий на странице `/`;
 - второй прибор `SMOKE-<время>-2` подтипа `smoke_<время>`: до тарифа строка начисления с `null` и `needs_review`; тариф (`403` абоненту, `409` на ту же дату, `422` неизвестному подтипу, `400` на 5 знаков цены), затем точная сумма `2.500 × 10.002 = 25.01` (half-up), закрытый `decrease` за месяц всё равно даёт `needs_review`, итог = сумма строк, другой абонент строк не видит, админ — через `?owner=`.
 
-Нужны `curl`, `jq`, `openssl` и `python3`. Каждый прогон оставляет в базе абонентов `smoke-<время>` и `smoke-<время>-b`, подтип газа `smoke_<время>` с тарифом от 2000-01-01, шлюз `smoke-<время>` и одобренные приборы `SMOKE-<время>` и `SMOKE-<время>-2`. Месяц начисления smoke берёт в `TIMEZONE` (по умолчанию `Asia/Almaty`). Другой адрес сервера: `BASE_URL=http://host:port mise run smoke`.
+Нужны `curl`, `jq`, `openssl` и `go` (при заданном `KEY` smoke собирает во временный каталог хелпер подписи `scripts/hmac.go`). Каждый прогон оставляет в базе абонентов `smoke-<время>` и `smoke-<время>-b`, подтип газа `smoke_<время>` с тарифом от 2000-01-01, шлюз `smoke-<время>` и одобренные приборы `SMOKE-<время>` и `SMOKE-<время>-2`. Месяц начисления smoke берёт в `TIMEZONE` (по умолчанию `Asia/Almaty`). Другой адрес сервера: `BASE_URL=http://host:port mise run smoke`.
 
 ### Шлюзы-симуляторы
 
@@ -183,6 +267,8 @@ bin/server
 
 Служебные: `GET /ping` — `200`, если база доступна, иначе `500`; `GET /` — страница состояния (без авторизации). Ошибки возвращаются как `{"error": "..."}`. Защищённые методы требуют заголовок `Authorization: Bearer <token>`: без него или с плохим токеном — `401`, не та роль — `403`.
 
+Токен выдают `POST /api/user/register` и `POST /api/user/login`. Это JWT (HS256, подписан `JWT_SECRET`), в нём id пользователя и роль. Живёт `JWT_TTL` (по умолчанию 24 ч), после этого — `401`, нужно войти заново. В примерах ниже `$TOKEN` — токен абонента, `$ADMIN_TOKEN` — администратора (`ADMIN_LOGIN`/`ADMIN_PASSWORD` из `.env`).
+
 ```sh
 # Регистрация абонента: сразу возвращает токен; логин занят — 409
 curl -s localhost:8080/api/user/register -H 'Content-Type: application/json' \
@@ -192,6 +278,12 @@ curl -s localhost:8080/api/user/register -H 'Content-Type: application/json' \
 # Вход: неверная пара — 401
 TOKEN=$(curl -s localhost:8080/api/user/login -H 'Content-Type: application/json' \
   -d '{"login": "ivan", "password": "<...>"}' | jq -r .token)
+
+# Токен администратора: пароль берётся из окружения, а не из командной строки;
+# .env читается в подоболочке, чтобы секреты не остались в текущей оболочке
+ADMIN_TOKEN=$(set -a; . ./.env; set +a
+  jq -n '{login: env.ADMIN_LOGIN, password: env.ADMIN_PASSWORD}' |
+  curl -s localhost:8080/api/user/login -H 'Content-Type: application/json' -d @- | jq -r .token)
 
 # Справочник типов и подтипов (любая роль)
 curl -s localhost:8080/api/meter-types -H "Authorization: Bearer $TOKEN"
@@ -357,7 +449,7 @@ curl -s localhost:8080/gateway/v1/heartbeat -H 'Content-Type: application/json' 
 
 Сервер применяет снимок одним запросом, если у него тот же `boot_id` и больший `seq`, или другой `boot_id` и более поздний `sent_at` (шлюз перезапустился). Иначе — `{"applied":false}`: повтор или опоздавший снимок, для шлюза это тоже успех. `last_heartbeat_at` обновляется в обоих случаях. `400` — неверный снимок: `boot_id` не UUID, `seq` 0, `report_interval_s` вне 1…3600, `sent_at` позже текущего времени больше чем на 5 минут, `cpu_pct` пустой или больше 256 значений, значение вне 0…100, `mem_free_bytes` больше `mem_total_bytes`.
 
-`openssl dgst -hmac` получает ключ в аргументах командной строки, и его видно в `ps`. Для примера это допустимо; `scripts/smoke.sh` считает подпись через `python3` и берёт ключ из окружения.
+`openssl dgst -hmac` получает ключ в аргументах командной строки, и его видно в `ps`. Для примера это допустимо; `scripts/smoke.sh` считает подпись хелпером `scripts/hmac.go`, который берёт ключ из окружения и не зависит от кода сервера.
 
 - **Незнакомый серийный номер** становится прибором в статусе `pending`. Его показания отклоняются с причиной `device_not_active`, пока администратор не одобрит прибор.
 - **Повтор `batch_id`** от того же шлюза возвращает сохранённый ответ и ничего не записывает.
