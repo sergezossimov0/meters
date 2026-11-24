@@ -32,11 +32,11 @@ func codesOf(as []domain.Anomaly) []string {
 func AnomalyRepository(t *testing.T, newStores func(t *testing.T) DeviceStores) {
 	t.Run("list: owners, filters, order", func(t *testing.T) {
 		w := newDeviceWorld(t, newStores)
-		a := w.approved(t, "A", "alice", "100")
+		a := w.approved(t, "A", "alice", "0")
 		b := w.approved(t, "B", "bob", "0")
-		w.send(t, "a1", withState(dev("A", in(2, "90")), domain.DeviceState{BatteryPct: ip(5)}))   // decrease at 2h, low_battery at 2h
-		w.send(t, "b1", withState(dev("B", in(1, "1")), domain.DeviceState{ErrorCodes: cp("E1")})) // device_error at 1h
-		w.send(t, "b2", withState(dev("B", in(3, "2")), domain.DeviceState{ErrorCodes: cp()}))     // resolved
+		w.send(t, "a1", withState(dev("A", in(1, "100"), in(2, "90")), domain.DeviceState{BatteryPct: ip(5)})) // decrease at 2h, low_battery at 2h
+		w.send(t, "b1", withState(dev("B", in(1, "1")), domain.DeviceState{ErrorCodes: cp("E1")}))             // device_error at 1h
+		w.send(t, "b2", withState(dev("B", in(3, "2")), domain.DeviceState{ErrorCodes: cp()}))                 // resolved
 
 		list := func(f storage.AnomalyFilter) []string {
 			t.Helper()
@@ -76,10 +76,26 @@ func AnomalyRepository(t *testing.T, newStores func(t *testing.T) DeviceStores) 
 		}
 	})
 
+	t.Run("readings measured before approval are not compared with the initial value", func(t *testing.T) {
+		w := newDeviceWorld(t, newStores)
+		w.approved(t, "A", "alice", "100") // approved now; the readings are two days old
+		w.send(t, "a1", dev("A", in(1, "95"), in(2, "90"), in(3, "96")))
+		var flags []bool
+		for _, r := range w.Fixture.StoredReadings(t, "A") {
+			flags = append(flags, r.IsDecrease)
+		}
+		if want := []bool{false, true, false}; !slices.Equal(flags, want) {
+			t.Errorf("decrease flags %v, want %v: 95 is not below anything earlier, 90 rolls back from 95", flags, want)
+		}
+		all, _ := w.Anomalies.List(t.Context(), storage.AnomalyFilter{})
+		if got := codesOf(all); !slices.Equal(got, []string{"A:decrease:open"}) {
+			t.Errorf("anomalies %v, want only the roll-back 95 -> 90", got)
+		}
+	})
 	t.Run("resolve: once, again, unknown; the rule opens a new one", func(t *testing.T) {
 		w := newDeviceWorld(t, newStores)
-		w.approved(t, "A", "alice", "100")
-		w.send(t, "a1", dev("A", in(1, "90")))
+		w.approved(t, "A", "alice", "0")
+		w.send(t, "a1", dev("A", in(0, "100"), in(1, "90")))
 		open, _ := w.Anomalies.List(t.Context(), storage.AnomalyFilter{})
 		if len(open) != 1 {
 			t.Fatalf("anomalies %v", codesOf(open))

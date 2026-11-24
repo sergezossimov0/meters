@@ -85,11 +85,14 @@ type ItemReading struct {
 // Batch limits.
 const (
 	MaxBatchReadings = 5000 // spec п. 6.1: more is 400
-	MaxBatchIDLen    = 64
-	MaxSerialLen     = 64
-	MaxModelRunes    = 64
-	MaxErrorCodes    = 16
-	MaxErrorCodeLen  = 64
+	// MaxBatchItems bounds items without readings (device_status only):
+	// each may create a pending device.
+	MaxBatchItems   = 5000
+	MaxBatchIDLen   = 64
+	MaxSerialLen    = 64
+	MaxModelRunes   = 64
+	MaxErrorCodes   = 16
+	MaxErrorCodeLen = 64
 
 	FutureTolerance = 5 * time.Minute
 	MaxReadingAge   = 90 * 24 * time.Hour
@@ -112,6 +115,9 @@ func ValidateBatch(req BatchRequest, now time.Time) (Batch, []Rejected, error) {
 	}
 	if len(req.Items) == 0 {
 		return Batch{}, nil, Invalidf("items must not be empty")
+	}
+	if len(req.Items) > MaxBatchItems {
+		return Batch{}, nil, Invalidf("a batch may hold at most %d items, got %d", MaxBatchItems, len(req.Items))
 	}
 	total := 0
 	for _, it := range req.Items {

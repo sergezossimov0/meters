@@ -25,6 +25,13 @@ func TestValidateBatch_Structure(t *testing.T) {
 	for i := range many {
 		many[i] = rr(now.Add(-time.Duration(i)*time.Minute), "1")
 	}
+	statusOnly := func(n int) []ItemRequest {
+		items := make([]ItemRequest, n)
+		for i := range items {
+			items[i] = ItemRequest{DeviceSerial: fmt.Sprintf("S-%d", i), Model: "M", DeviceStatus: &DeviceState{}}
+		}
+		return items
+	}
 	tests := []struct {
 		name string
 		req  BatchRequest
@@ -34,6 +41,8 @@ func TestValidateBatch_Structure(t *testing.T) {
 		{"5000 readings in two items", BatchRequest{"b", []ItemRequest{item("A", many[:2500]...), item("B", many[2500:]...)}}, true},
 		{"5001 readings in two items", BatchRequest{"b", []ItemRequest{item("A", many...), item("B", rr(now, "1"))}}, false},
 		{"status only", BatchRequest{"b", []ItemRequest{{DeviceSerial: "A", Model: "M", DeviceStatus: &DeviceState{}}}}, true},
+		{"5000 status-only items", BatchRequest{"b", statusOnly(MaxBatchItems)}, true},
+		{"5001 status-only items", BatchRequest{"b", statusOnly(MaxBatchItems + 1)}, false},
 		{"neither readings nor status", BatchRequest{"b", []ItemRequest{{DeviceSerial: "A", Model: "M"}}}, false},
 		{"empty items", BatchRequest{"b", nil}, false},
 		{"empty batch_id", BatchRequest{"", []ItemRequest{ok}}, false},

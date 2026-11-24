@@ -92,8 +92,8 @@ func (r *Readings) IngestBatch(_ context.Context, gatewayID int64, b domain.Batc
 			rejected = append(rejected, domain.RejectAll(it, reason)...)
 			continue
 		}
-		if d.InitialValue == nil {
-			return domain.BatchResult{}, false, errors.New("active device without initial value")
+		if d.InitialValue == nil || d.ActivatedAt == nil {
+			return domain.BatchResult{}, false, errors.New("active device without initial value or activation time")
 		}
 		incoming := domain.Readings(it.Readings)
 		first, last := incoming[0].MeasuredAt, incoming[len(incoming)-1].MeasuredAt
@@ -111,7 +111,7 @@ func (r *Readings) IngestBatch(_ context.Context, gatewayID int64, b domain.Batc
 				inRange = append(inRange, s)
 			}
 		}
-		accepted, dups := domain.Classify(*d.InitialValue, before, inRange, incoming)
+		accepted, dups := domain.Classify(*d.InitialValue, *d.ActivatedAt, before, inRange, incoming)
 		res.Accepted += len(accepted)
 		res.Duplicates += dups
 		writes = append(writes, pending{d.ID, accepted})
@@ -222,7 +222,8 @@ func cloneResult(res domain.BatchResult) domain.BatchResult {
 }
 
 // SetDevice changes the status and the initial value of a known device, as
-// approval does (L5). For tests. An unknown serial gives domain.ErrNotFound.
+// approval does (L5), and dates the approval ApprovedLongAgo before now. For
+// tests. An unknown serial gives domain.ErrNotFound.
 func (r *Readings) SetDevice(serial string, status domain.DeviceStatus, initial domain.Value) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -230,10 +231,17 @@ func (r *Readings) SetDevice(serial string, status domain.DeviceStatus, initial 
 	if !ok {
 		return domain.ErrNotFound
 	}
+	activated := time.Now().UTC().Add(-ApprovedLongAgo)
 	d.Status = status
 	d.InitialValue = &initial
+	d.ActivatedAt = &activated
 	return nil
 }
+
+// ApprovedLongAgo is how long before now SetDevice dates the approval:
+// earlier than any reading the server accepts (too_old is 90 days), so the
+// first reading of a test is compared with the initial value.
+const ApprovedLongAgo = 100 * 24 * time.Hour
 
 // Device returns a copy of the device with this serial. For tests.
 func (r *Readings) Device(serial string) (domain.Device, bool) {

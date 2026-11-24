@@ -117,8 +117,8 @@ func (r *Readings) ingestTx(ctx context.Context, gatewayID int64, b domain.Batch
 			rejected = append(rejected, domain.RejectAll(it, reason)...)
 			continue
 		}
-		if d.InitialValue == nil {
-			return domain.BatchResult{}, false, fmt.Errorf("active device %d without initial value", d.ID)
+		if d.InitialValue == nil || d.ActivatedAt == nil {
+			return domain.BatchResult{}, false, fmt.Errorf("active device %d without initial value or activation time", d.ID)
 		}
 		active = append(active, activeItem{device: d, incoming: domain.Readings(it.Readings)})
 	}
@@ -131,7 +131,7 @@ func (r *Readings) ingestTx(ctx context.Context, gatewayID int64, b domain.Batch
 	var ins insertRows
 	var changes []domain.AnomalyChange
 	for _, a := range active {
-		accepted, dups := domain.Classify(*a.device.InitialValue, a.before, a.stored, a.incoming)
+		accepted, dups := domain.Classify(*a.device.InitialValue, *a.device.ActivatedAt, a.before, a.stored, a.incoming)
 		res.Duplicates += dups
 		ins.add(a.device.ID, accepted)
 		changes = append(changes, domain.ReadingChanges(a.device.ID, accepted, now)...)
@@ -201,11 +201,12 @@ type lockedDevice struct {
 	ID           int64
 	Status       domain.DeviceStatus
 	InitialValue *domain.Value
+	ActivatedAt  *time.Time
 }
 
 func lockDevices(ctx context.Context, tx pgx.Tx, serials []string) (map[string]lockedDevice, error) {
 	rows, err := tx.Query(ctx,
-		`SELECT id, serial, status, initial_value::text FROM devices
+		`SELECT id, serial, status, initial_value::text, activated_at FROM devices
 		 WHERE serial = ANY($1) ORDER BY id FOR UPDATE`, serials)
 	if err != nil {
 		return nil, fmt.Errorf("lock devices: %w", err)
@@ -218,7 +219,7 @@ func lockDevices(ctx context.Context, tx pgx.Tx, serials []string) (map[string]l
 			serial  string
 			initial *string
 		)
-		if err := rows.Scan(&d.ID, &serial, &d.Status, &initial); err != nil {
+		if err := rows.Scan(&d.ID, &serial, &d.Status, &initial, &d.ActivatedAt); err != nil {
 			return nil, fmt.Errorf("lock devices: %w", err)
 		}
 		if initial != nil {

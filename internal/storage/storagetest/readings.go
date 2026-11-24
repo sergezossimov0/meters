@@ -17,7 +17,8 @@ import (
 type IngestFixture interface {
 	// NewGateway returns the id of a new gateway.
 	NewGateway(t *testing.T) int64
-	// SetDevice sets status and initial value of a known device, as approval does.
+	// SetDevice sets status and initial value of a known device, as approval
+	// does, with the approval dated before every reading of the test.
 	SetDevice(t *testing.T, serial string, status domain.DeviceStatus, initial domain.Value)
 	// Device returns the device with this serial.
 	Device(t *testing.T, serial string) (domain.Device, bool)

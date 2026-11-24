@@ -19,13 +19,14 @@ func rd(h int, v int64, dec bool) Reading {
 func TestClassify(t *testing.T) {
 	r100 := rd(0, 100, false)
 	tests := []struct {
-		name     string
-		initial  Value
-		before   *Reading
-		stored   []Reading
-		incoming []Reading
-		want     []Reading
-		dups     int
+		name      string
+		initial   Value
+		activated time.Time // zero: approved before every reading
+		before    *Reading
+		stored    []Reading
+		incoming  []Reading
+		want      []Reading
+		dups      int
 	}{
 		{
 			name:     "growing values, reference is initial",
@@ -108,6 +109,50 @@ func TestClassify(t *testing.T) {
 			want:     []Reading{rd(1, 100, false), rd(2, 90, true), rd(3, 95, true), rd(4, 100, false)},
 		},
 		{
+			name:      "before approval: below initial is not a decrease and becomes the reference",
+			initial:   100_000,
+			activated: at(3),
+			incoming:  []Reading{rd(1, 95, false), rd(2, 97, false), rd(4, 101, false)},
+			want:      []Reading{rd(1, 95, false), rd(2, 97, false), rd(4, 101, false)},
+		},
+		{
+			name:      "before approval: measured exactly at approval is not compared with initial",
+			initial:   100_000,
+			activated: at(1),
+			incoming:  []Reading{rd(1, 99, false)},
+			want:      []Reading{rd(1, 99, false)},
+		},
+		{
+			name:      "before approval: roll-back against an earlier reading is still a decrease",
+			initial:   100_000,
+			activated: at(5),
+			incoming:  []Reading{rd(1, 95, false), rd(2, 90, false), rd(3, 96, false)},
+			want:      []Reading{rd(1, 95, false), rd(2, 90, true), rd(3, 96, false)},
+		},
+		{
+			name:      "before approval: stored earlier reading is the reference",
+			initial:   100_000,
+			activated: at(5),
+			before:    &r100,
+			incoming:  []Reading{rd(1, 95, false)},
+			want:      []Reading{rd(1, 95, true)},
+		},
+		{
+			name:      "before approval: only a flagged stored reading earlier, initial is not used",
+			initial:   100_000,
+			activated: at(5),
+			stored:    []Reading{rd(1, 50, true)},
+			incoming:  []Reading{rd(2, 60, false)},
+			want:      []Reading{rd(2, 60, false)},
+		},
+		{
+			name:      "after approval with no earlier reading: compared with initial",
+			initial:   100_000,
+			activated: at(1),
+			incoming:  []Reading{rd(2, 99, false)},
+			want:      []Reading{rd(2, 99, true)},
+		},
+		{
 			name: "nothing incoming",
 		},
 	}
@@ -115,7 +160,7 @@ func TestClassify(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			stored := slices.Clone(tt.stored)
 			incoming := slices.Clone(tt.incoming)
-			got, dups := Classify(tt.initial, tt.before, tt.stored, tt.incoming)
+			got, dups := Classify(tt.initial, tt.activated, tt.before, tt.stored, tt.incoming)
 			if !slices.EqualFunc(got, tt.want, sameReading) || dups != tt.dups {
 				t.Errorf("got %v, %d duplicates; want %v, %d", got, dups, tt.want, tt.dups)
 			}

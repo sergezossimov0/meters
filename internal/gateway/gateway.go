@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
@@ -18,10 +19,17 @@ const ShutdownGrace = 10 * time.Second
 
 // Run starts the simulator and blocks until ctx is done (spec п. 7.2):
 // device polling and host metrics every -p, the buffer file every -i,
-// batches and a heartbeat every -r, at most -l requests at a time. On shutdown it stops polling and dispatching, lets
-// running sends finish for ShutdownGrace, then cancels them and saves the
-// buffer. The error is a start failure or a failed final save.
+// batches and a heartbeat every -r, at most -l requests at a time. On
+// shutdown it stops polling and dispatching, lets running sends finish for
+// ShutdownGrace, then cancels them and saves the buffer. The error is a start
+// failure or a failed final save.
 func Run(ctx context.Context, cfg config.Gateway, log *zap.Logger) error {
+	return run(ctx, cfg, log, nil, HostProbes(cfg.FileStoragePath))
+}
+
+// run is Run with the HTTP transport (nil: the default one) and the host
+// probes given, so tests can run the whole simulator in a synctest bubble.
+func run(ctx context.Context, cfg config.Gateway, log *zap.Logger, transport http.RoundTripper, probes Probes) error {
 	var (
 		state    State
 		restored bool
@@ -43,10 +51,10 @@ func Run(ctx context.Context, cfg config.Gateway, log *zap.Logger) error {
 	saver := NewSaver(cfg.FileStoragePath, cfg.StoreInterval, src, log)
 	client := NewClient(ClientOptions{
 		BaseURL: cfg.ServerURL, GatewayKey: cfg.GatewayKey.Value(), SignKey: []byte(cfg.Key.Value()),
-		MaxConcurrent: cfg.RateLimit, Stats: stats, Log: log,
+		MaxConcurrent: cfg.RateLimit, Transport: transport, Stats: stats, Log: log,
 	})
 	sender := NewSender(buf, client, cfg.BatchSize, cfg.ReportInterval, cfg.RateLimit, saver.Changed, stats, log)
-	metrics := NewCollector(HostProbes(cfg.FileStoragePath), log)
+	metrics := NewCollector(probes, log)
 	beats := NewHeartbeater(client, cfg.ReportInterval, buf, stats, metrics, log)
 
 	log.Info("simulator started",

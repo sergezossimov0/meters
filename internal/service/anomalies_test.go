@@ -13,8 +13,8 @@ func TestAnomalies(t *testing.T) {
 	w := newDevicesWorld(t, time.UTC)
 	ctx := t.Context()
 	id := w.pending(t, "A")
-	w.approve(t, id, "alice", "100")
-	w.send(t, "b1", "A", at(time.Now().Add(-time.Hour), "90")) // decrease
+	w.approve(t, id, "alice", "0")
+	w.send(t, "b1", "A", at(time.Now().Add(-2*time.Hour), "100"), at(time.Now().Add(-time.Hour), "90")) // decrease
 	s := NewAnomalies(memory.NewAnomalies(w.readings))
 
 	for _, tt := range []struct {

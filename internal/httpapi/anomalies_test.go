@@ -30,8 +30,9 @@ func (e devicesEnv) sendState(t *testing.T, serial string, at time.Time, value s
 func TestAnomaliesAPI(t *testing.T) {
 	e := newDevicesAPI(t)
 	h := time.Now().UTC().Truncate(time.Second).Add(-3 * time.Hour)
-	a := e.approved(t, "A", "alice", "100")
+	a := e.approved(t, "A", "alice", "0")
 	b := e.approved(t, "B", "bob", "0")
+	e.sendState(t, "A", h.Add(-time.Hour), "100", domain.DeviceState{})                          // reference for the roll-back
 	e.sendState(t, "A", h, "90", domain.DeviceState{BatteryPct: ip(5)})                          // decrease + low_battery
 	e.sendState(t, "B", h.Add(time.Hour), "1", domain.DeviceState{ErrorCodes: &[]string{"E07"}}) // device_error
 

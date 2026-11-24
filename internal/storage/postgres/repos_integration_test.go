@@ -95,6 +95,9 @@ func (f readingsFixture) NewGateway(t *testing.T) int64 {
 }
 
 // SetDevice gives an active device the subtype and owner its CHECK demands.
+// The approval is dated 100 days ago, before any reading the server accepts
+// (as memory.ApprovedLongAgo), so the first reading is compared with the
+// initial value.
 func (f readingsFixture) SetDevice(t *testing.T, serial string, status domain.DeviceStatus, initial domain.Value) {
 	t.Helper()
 	tag, err := f.pool.Exec(t.Context(), `
@@ -107,7 +110,7 @@ func (f readingsFixture) SetDevice(t *testing.T, serial string, status domain.De
 		UPDATE devices SET status = $2, initial_value = $3::numeric,
 		    subtype_id = (SELECT min(id) FROM meter_subtypes),
 		    owner_id = (SELECT id FROM owner),
-		    activated_at = now()
+		    activated_at = now() - interval '100 days'
 		WHERE serial = $1`,
 		serial, status, initial.String())
 	if err != nil || tag.RowsAffected() != 1 {
