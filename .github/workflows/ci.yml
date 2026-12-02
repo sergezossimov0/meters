@@ -24,22 +24,11 @@ jobs:
       - name: golangci-lint
         run: mise run lint
 
-  # The course's static analyzer (same check as the course template's
-  # statictest.yml), latest release of Yandex-Practicum/go-autotests.
+  # The course's static analyzer: the reusable workflow from the course
+  # template (practicum-go-resources/go-musthave-diploma-tpl statictest.yml).
+  # Yandex-Practicum/go-autotests releases are no longer available.
   statictest:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - uses: jdx/mise-action@v4
-      - name: Download statictest
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download --repo Yandex-Practicum/go-autotests --pattern statictest --dir "$RUNNER_TEMP"
-          chmod +x "$RUNNER_TEMP/statictest"
-      - name: go vet with statictest
-        run: go vet -vettool="$RUNNER_TEMP/statictest" ./...
+    uses: practicum-go-resources/workflows/.github/workflows/statictest.yaml@v1
 
   test:
     runs-on: ubuntu-latest
