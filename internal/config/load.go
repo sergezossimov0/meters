@@ -1,8 +1,10 @@
 // Package config loads the server and gateway settings.
 //
-// Priority: environment variable → command-line flag → default.
-// An environment variable set to an empty string counts as unset, so a
-// compose file can pass KEY= without overriding a flag.
+// Priority: command-line flag → environment variable → default. A flag given
+// on the command line wins; its environment variable is then not read at
+// all, so a bad value there does not stop the start. An environment variable
+// set to an empty string counts as unset, so a compose file can pass KEY=
+// without overriding the default.
 package config
 
 import (
@@ -37,8 +39,9 @@ type setting struct {
 	usage string
 }
 
-// load applies flags, then environment variables, on top of the defaults
-// already stored in the fields behind the settings.
+// load applies the given flags, then the environment variables of the
+// settings whose flag was not given, on top of the defaults already stored in
+// the fields behind the settings.
 func load(program string, args []string, lookupEnv LookupEnv, settings []setting) error {
 	fs := flag.NewFlagSet(program, flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // errors are returned, not printed
@@ -73,10 +76,13 @@ func load(program string, args []string, lookupEnv LookupEnv, settings []setting
 		}
 	}
 
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+
 	var errs []error
 	for _, s := range settings {
-		if s.env == "" {
-			continue
+		if s.env == "" || (s.flag != "" && given[s.flag]) {
+			continue // the flag wins
 		}
 		v, ok := lookupEnv(s.env)
 		if !ok || v == "" {

@@ -57,8 +57,9 @@ func TestLoadServer_Priority(t *testing.T) {
 	}{
 		{"default", nil, nil, "localhost:8080"},
 		{"flag", []string{"-a", ":9090"}, nil, ":9090"},
-		{"env over flag", []string{"-a", ":9090"}, map[string]string{"ADDRESS": ":7070"}, ":7070"},
-		{"empty env is unset", []string{"-a", ":9090"}, map[string]string{"ADDRESS": ""}, ":9090"},
+		{"env", nil, map[string]string{"ADDRESS": ":7070"}, ":7070"},
+		{"flag over env", []string{"-a", ":9090"}, map[string]string{"ADDRESS": ":7070"}, ":9090"},
+		{"empty env is unset", nil, map[string]string{"ADDRESS": ""}, "localhost:8080"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -255,7 +255,7 @@ COMPOSE_PROFILES=gateways mise run up
 
 ## Локальный запуск без Docker
 
-Нужен PostgreSQL 16. Настройки берутся из переменных окружения или флагов (`bin/server -h`), переменная окружения важнее флага. Пустая переменная считается незаданной: `KEY=` в окружении не отключает подпись, заданную флагом `-k`. `JWT_SECRET` короче 32 байт сервер не принимает (HS256 требует ключ не меньше 256 бит, RFC 7518 §3.2):
+Нужен PostgreSQL 16. Настройки берутся из флагов или переменных окружения (`bin/server -h`): флаг важнее переменной, переменная применяется, только если флаг не передан. Пустая переменная считается незаданной: например, `ANOMALY_INTERVAL=` (так compose подставляет неопределённое значение) оставляет значение по умолчанию, а не даёт ошибку. `JWT_SECRET` короче 32 байт сервер не принимает (HS256 требует ключ не меньше 256 бит, RFC 7518 §3.2):
 
 ```sh
 mise run build
@@ -532,7 +532,7 @@ TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE = "/var/run/docker.sock"
 | 1 | Хранилище за интерфейсом, `MemStorage`; виды метрик gauge/counter | `internal/storage/storage.go` (интерфейсы), `internal/storage/memory`; `internal/domain/heartbeat.go`: поля снимка — gauge, `totals` — counter накопительным итогом |
 | 2 | Агент: `runtime`, опрос и отправка с интервалами; DI, unit-тесты | `cmd/gateway`, `internal/gateway/metrics.go` (`runtime`), `stats.go` (`Collector`, `-p`), `heartbeat.go` и `sender.go` (`-r`); зависимости — через конструкторы |
 | 3 | Роутер; HTML-страница | `internal/httpapi/router.go` (`chi`), `index.go`, `templates/index.html` |
-| 4–5 | Флаги, переменные окружения, приоритет env над флагом | `internal/config` (`load.go`, `server.go`, `gateway.go`); `TestLoadServer_Priority` |
+| 4–5 | Флаги, переменные окружения; приоритет: флаг → переменная → умолчание (ТЗ п. 10.2, изменён по ревью) | `internal/config` (`load.go`, `server.go`, `gateway.go`); `TestLoadServer_Priority` |
 | 6 | Логирование запросов middleware на `zap` | `internal/logger` |
 | 7 | JSON, структура метрик | весь API (`internal/httpapi`); heartbeat — типизированный `domain.Heartbeat` |
 | 8 | gzip на клиенте и сервере (JSON и HTML) | `internal/httpapi/middleware/gzip.go`; `internal/gateway/client.go` (сжимает запросы, принимает сжатые ответы) |

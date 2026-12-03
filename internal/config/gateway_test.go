@@ -43,9 +43,10 @@ func TestLoadGateway_FlagsAndEnv(t *testing.T) {
 	}
 	c, err := LoadGateway(args, env(map[string]string{
 		"GATEWAY_KEY": "gw-test-key",
-		"RATE_LIMIT":  "8", // env over flag
-		"RESTORE":     "true",
-		"LOG_LEVEL":   "warn",
+		"RATE_LIMIT":  "8",    // -l wins
+		"RESTORE":     "true", // -restore=false wins
+		"BATCH_SIZE":  "many", // -b wins; a bad value under a flag is not read
+		"LOG_LEVEL":   "warn", // no flag: env applies
 	}))
 	if err != nil {
 		t.Fatalf("LoadGateway: %v", err)
@@ -56,8 +57,8 @@ func TestLoadGateway_FlagsAndEnv(t *testing.T) {
 	if c.PollInterval != time.Second || c.ReportInterval != 5*time.Second || c.StoreInterval != 0 {
 		t.Errorf("intervals: %s", c)
 	}
-	if c.RateLimit != 8 || !c.Restore || c.LogLevel != "warn" {
-		t.Errorf("env over flag: %s", c)
+	if c.RateLimit != 4 || c.Restore || c.LogLevel != "warn" {
+		t.Errorf("flag over env: %s", c)
 	}
 	if c.FileStoragePath != "/tmp/buf.json" || c.Devices != 3 || c.Speed != 60 ||
 		c.Backfill != 48*time.Hour || c.BatchSize != 500 {
