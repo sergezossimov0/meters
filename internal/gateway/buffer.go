@@ -119,6 +119,13 @@ func (b *Buffer) Ack(batchID string) int {
 }
 
 // Release makes the readings of the batch free again. It returns how many.
+//
+// The next Take puts them under a new batch_id (spec п. 7.2), maybe with
+// other readings. That is safe even if the server stored the first batch
+// and only its answer was lost: readings are unique by (device, measured_at)
+// and come back as duplicates, and a device_status no newer than the stored
+// one is skipped (domain.AcceptState). Only the answer differs, and the
+// gateway just logs it. Repeats within one send keep the batch_id (Client).
 func (b *Buffer) Release(batchID string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
