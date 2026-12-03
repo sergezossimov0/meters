@@ -191,6 +191,12 @@ func storedResult(ctx context.Context, tx pgx.Tx, gatewayID int64, batchID strin
 	if err := json.Unmarshal(body, &res); err != nil {
 		return domain.BatchResult{}, fmt.Errorf("decode stored result: %w", err)
 	}
+	// A full result always has "rejected": SortRejected returns [] at least.
+	// The 'null' placeholder of step 1 is replaced in the same transaction,
+	// so a committed row never holds it; nil here means the row is broken
+	// (edited by hand, a bad restore, a bug that committed without step 7).
+	// An error (500) makes the gateway repeat the batch and shows up in the
+	// log; replaying a made-up empty answer would hide it.
 	if res.Rejected == nil {
 		return domain.BatchResult{}, errors.New("stored result is incomplete")
 	}
