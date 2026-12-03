@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -151,5 +153,47 @@ func TestGatewayGroup_PublicAPIUnsigned(t *testing.T) {
 	e.h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized || rec.Header().Get(sign.Header) != "" {
 		t.Errorf("got %d, signature %q; want 401 (JWT required) unsigned", rec.Code, rec.Header().Get(sign.Header))
+	}
+}
+
+// Errors of reading the request body (spec п. 6.1) are signed like every
+// other gateway answer: the gateway takes an unsigned answer for a broken
+// connection and would repeat the batch forever. The key is still checked
+// first.
+func TestGatewayGroup_BodyErrorsSigned(t *testing.T) {
+	e := newGatewayAPI(t, testSignKey)
+	var bomb bytes.Buffer // decodes past MaxBodyBytes
+	zw := gzip.NewWriter(&bomb)
+	_, _ = zw.Write(bytes.Repeat([]byte(" "), 2<<20))
+	_ = zw.Close()
+
+	tests := []struct {
+		name, key, encoding, body string
+		want                      int
+	}{
+		{"corrupt gzip header", e.key, "gzip", "not gzip", http.StatusBadRequest},
+		{"unknown encoding", e.key, "br", statusBatch, http.StatusUnsupportedMediaType},
+		{"too large after decoding", e.key, "gzip", bomb.String(), http.StatusRequestEntityTooLarge},
+		{"corrupt gzip, no key", "", "gzip", "not gzip", http.StatusUnauthorized},
+		{"unknown encoding, blocked", e.blocked, "br", statusBatch, http.StatusForbidden},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/gateway/v1/readings", strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Content-Encoding", tt.encoding)
+			req.Header.Set(sign.Header, sign.Sum([]byte(statusBatch), testSignKey))
+			if tt.key != "" {
+				req.Header.Set(middleware.GatewayKeyHeader, tt.key)
+			}
+			rec := httptest.NewRecorder()
+			e.h.ServeHTTP(rec, req)
+			if rec.Code != tt.want {
+				t.Fatalf("got %d %s, want %d", rec.Code, rec.Body, tt.want)
+			}
+			if !sign.Verify(rec.Body.Bytes(), testSignKey, rec.Header().Get(sign.Header)) {
+				t.Errorf("%d is not signed (header %q)", rec.Code, rec.Header().Get(sign.Header))
+			}
+		})
 	}
 }

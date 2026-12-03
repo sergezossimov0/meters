@@ -53,7 +53,11 @@ type Deps struct {
 // final status and the compressed size; compression wraps everything below.
 func NewRouter(d Deps) http.Handler {
 	r := chi.NewRouter()
-	r.Use(logger.HTTP(d.Log), middleware.Compress, middleware.Decompress(d.MaxBodyBytes))
+	// Decompress is not global: on /gateway/v1 it must run inside SignResponse
+	// and after GatewayAuth, so its 400/415 are signed and come after 401/403.
+	// /ping and / take no body.
+	r.Use(logger.HTTP(d.Log), middleware.Compress)
+	decompress := middleware.Decompress(d.MaxBodyBytes)
 
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 		middleware.WriteError(w, http.StatusNotFound, "not found")
@@ -63,7 +67,7 @@ func NewRouter(d Deps) http.Handler {
 	r.Get("/ping", ping(d.Log, d.DB))
 	r.Get("/", index(d.Log, d.Version, d.Overview))
 
-	r.Route("/api", func(r chi.Router) {
+	r.With(decompress).Route("/api", func(r chi.Router) {
 		r.Post("/user/register", register(d.Log, d.Users))
 		r.Post("/user/login", login(d.Log, d.Users))
 
@@ -105,12 +109,15 @@ func NewRouter(d Deps) http.Handler {
 
 	// Gateways: X-Gateway-Key and HashSHA256 instead of JWT. Order (spec
 	// п. 6.1): the response signature is the outer layer, so 401/403/400 are
-	// signed too; the key is checked before the body is read and hashed.
+	// signed too; the key is checked before the body is read and hashed. The
+	// body is unpacked after the key check, so a bad body never answers an
+	// unknown or blocked gateway with anything but 401/403.
 	// Attached with With at the mount point for the same reason as RequireRole:
 	// an unknown path below still needs the key and gets a signed answer.
 	r.With(
 		middleware.SignResponse(d.SignKey),
 		middleware.GatewayAuth(d.Gateways, d.Log),
+		decompress,
 		middleware.VerifyRequest(d.SignKey),
 	).Route("/gateway/v1", func(r chi.Router) {
 		r.Post("/readings", ingestReadings(d.Log, d.Ingest))
