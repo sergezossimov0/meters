@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="10">
+<title>{{.Title}}</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 1.5rem; color: #222; }
+  h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1.1rem; margin: 1.5rem 0 .5rem; }
+  .meta { color: #666; margin: 0 0 1rem; }
+  table { border-collapse: collapse; }
+  th, td { padding: .3rem .6rem; border-bottom: 1px solid #ddd; text-align: left; vertical-align: top; }
+  th { background: #f5f5f5; font-weight: 600; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .state { font-weight: 600; white-space: nowrap; }
+  .online { color: #1a7f37; } .offline { color: #cf222e; }
+  .no_data, .blocked { color: #6e7781; }
+  .small { color: #666; font-size: 12px; }
+  .cards { display: flex; gap: 1rem; flex-wrap: wrap; }
+  .card { border: 1px solid #ddd; border-radius: 6px; padding: .5rem .9rem; min-width: 8rem; }
+  .card b { display: block; font-size: 1.3rem; }
+</style>
+</head>
+<body>
+<h1>{{.Title}}</h1>
+<p class="meta">Сервер {{.Version}} · данные на {{.Generated}} · страница обновляется каждые 10 с</p>
+
+<h2>Шлюзы</h2>
+{{- if .Gateways}}
+<table>
+<tr>
+  <th>Шлюз</th><th>Связь</th><th>Последний heartbeat</th><th>Работает</th>
+  <th>В буфере</th><th>Приборов в опросе</th><th>Показаний собрано</th><th>Пакетов</th>
+  <th>Ошибок / повторов</th><th>Память</th><th>CPU</th><th>Диск свободно</th><th>Heap / горутины</th>
+</tr>
+{{- range .Gateways}}
+<tr>
+  <td>{{.Name}}<div class="small">id {{.ID}}{{if .BootID}} · запуск {{.BootID}}{{end}}</div></td>
+  <td class="state {{.State}}">{{.StateLabel}}</td>
+  <td>{{.LastHeartbeat}}{{if .Interval}}<div class="small">интервал {{.Interval}}</div>{{end}}</td>
+  {{- if .HasStatus}}
+  <td>{{.Uptime}}</td>
+  <td class="num">{{.Buffered}}</td>
+  <td class="num">{{.DevicesHeard}}</td>
+  <td class="num">{{.Totals.ReadingsCollected}}</td>
+  <td class="num">{{.Totals.BatchesSent}}</td>
+  <td class="num">{{.Totals.SendErrors}} / {{.Totals.SendRetries}}</td>
+  <td>{{.Memory}}</td>
+  <td>{{.CPU}}</td>
+  <td>{{.DiskFree}}</td>
+  <td>{{.Heap}} / {{.Goroutines}}</td>
+  {{- else}}
+  <td colspan="10" class="small">снимков состояния ещё не было</td>
+  {{- end}}
+</tr>
+{{- end}}
+</table>
+{{- else}}
+<p>Шлюзов пока нет.</p>
+{{- end}}
+
+<h2>Приборы</h2>
+<div class="cards">
+{{- range .Devices}}
+  <div class="card"><b>{{.Count}}</b>{{.Label}}</div>
+{{- end}}
+  <div class="card"><b>{{.RecentReadings}}</b>показаний за последний час</div>
+</div>
+
+<h2>Состояние активных приборов</h2>
+<div class="cards">
+{{- range .Health}}
+  <div class="card"><b>{{.Count}}</b>{{.Label}}</div>
+{{- end}}
+</div>
+
+<h2>Открытые аномалии</h2>
+<div class="cards">
+{{- range .Anomalies}}
+  <div class="card"><b>{{.Count}}</b>{{.Label}}</div>
+{{- end}}
+</div>
+</body>
+</html>
