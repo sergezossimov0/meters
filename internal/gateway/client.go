@@ -75,8 +75,14 @@ func NewClient(o ClientOptions) *Client {
 		baseURL:    o.BaseURL,
 		gatewayKey: o.GatewayKey,
 		signKey:    o.SignKey,
-		http:       &http.Client{Timeout: RequestTimeout, Transport: o.Transport},
-		slots:      make(chan struct{}, max(o.MaxConcurrent, 1)),
+		http: &http.Client{
+			Timeout:   RequestTimeout,
+			Transport: o.Transport,
+			// Never follow a redirect: Go would send X-Gateway-Key (and, on
+			// 307/308, the batch) to the new address, maybe another host.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		slots: make(chan struct{}, max(o.MaxConcurrent, 1)),
 		retry: retry.Retrier{
 			Retryable: func(err error) bool { return errors.Is(err, errTransient) },
 			OnRetry: func(attempt int, wait time.Duration, err error) {
@@ -208,6 +214,13 @@ func (c *Client) attempt(ctx context.Context, path string, gzBody []byte, sig st
 		return nil, fmt.Errorf("%w: %w", errTransient, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	if code := resp.StatusCode; code >= 300 && code < 400 {
+		// Checked before the signature: an unsigned redirect is not a
+		// transient failure, repeating it would get the same. The readings
+		// stay for the next cycle; the target goes to the log.
+		return nil, fmt.Errorf("unexpected answer %d: redirect to %q is not followed", code, resp.Header.Get("Location"))
+	}
 
 	answer, err := readAnswer(resp)
 	if err != nil {

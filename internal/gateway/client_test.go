@@ -33,6 +33,7 @@ type reply struct {
 	err      error
 	badSig   bool
 	unsigned bool
+	location string // Location header, for redirects
 }
 
 // fakeServer is an http.RoundTripper that answers from a script, records the
@@ -51,6 +52,9 @@ type fakeServer struct {
 func (f *fakeServer) RoundTrip(req *http.Request) (*http.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if req.Body == nil { // a followed redirect may drop the body
+		req.Body = io.NopCloser(gzipped(nil))
+	}
 	zr, err := gzip.NewReader(req.Body)
 	if err != nil {
 		f.t.Errorf("request body is not gzip: %v", err)
@@ -69,6 +73,9 @@ func (f *fakeServer) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, r.err
 	}
 	h := http.Header{"Content-Type": {"application/json"}}
+	if r.location != "" {
+		h.Set("Location", r.location)
+	}
 	switch {
 	case len(f.key) == 0 || r.unsigned:
 	case r.badSig:
@@ -280,6 +287,25 @@ func TestClient_AnswerMustAccountForEveryReading(t *testing.T) {
 	}
 }
 
+// A redirect is not followed: X-Gateway-Key and the batch must not go to
+// another address. Not repeated, readings kept, signed or not.
+func TestClient_NoRedirects(t *testing.T) {
+	for _, code := range []int{301, 302, 303, 307, 308} {
+		for _, key := range [][]byte{signKey, nil} {
+			srv := newFake(t, key, reply{code: code, location: "http://elsewhere/collect"})
+			c := NewClient(ClientOptions{BaseURL: "http://s", GatewayKey: "k", SignKey: key, Transport: srv, Log: zap.NewNop()})
+			_, err := c.SendBatch(t.Context(), testBatch())
+			if len(srv.calls) != 1 {
+				t.Fatalf("%d (signed %v): %d requests, the redirect was followed", code, key != nil, len(srv.calls))
+			}
+			if err == nil || errors.Is(err, errTransient) || errors.Is(err, ErrPoison) || errors.Is(err, ErrAuth) ||
+				!strings.Contains(err.Error(), "elsewhere") {
+				t.Errorf("%d (signed %v): err = %v, want an unexpected answer naming the target", code, key != nil, err)
+			}
+		}
+	}
+}
+
 // A cancelled context stops the repeats at once.
 func TestClient_CancelStopsRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -296,4 +322,12 @@ func TestClient_CancelStopsRetries(t *testing.T) {
 			t.Errorf("err = %v after %d calls; want cancel after 2", err, len(srv.calls))
 		}
 	})
+}
+
+func gzipped(b []byte) *bytes.Buffer {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, _ = zw.Write(b)
+	_ = zw.Close()
+	return &buf
 }
