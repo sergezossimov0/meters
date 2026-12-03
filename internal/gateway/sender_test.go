@@ -221,8 +221,11 @@ func TestSender_LateFailureOfEarlierRound(t *testing.T) {
 		time.Sleep(12 * time.Second)
 		fill(buf, 10, 50) // round 2 at 20 s: 5 batches, 2 s each, until 28 s
 		time.Sleep(17 * time.Second)
-		if n := buf.Len(); n != 10 {
-			t.Errorf("at 29 s %d readings left, want 10 (only round 1's batch)", n)
+		// Round 2 sends all 5 batches: 6 calls at least (round 1's released
+		// readings may go out in round 2 too). A shared flag cut round 2
+		// after 3 batches: 4 calls.
+		if calls, _, _, _, _ := srv.stats(); calls < 6 || buf.Len() > 10 {
+			t.Errorf("at 29 s: %d calls, %d readings left; want ≥ 6 and ≤ 10", calls, buf.Len())
 		}
 	})
 }
