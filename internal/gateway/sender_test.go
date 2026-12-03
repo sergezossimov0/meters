@@ -201,6 +201,32 @@ func TestSender_FailedRoundStopsAndRetriesNextRound(t *testing.T) {
 	})
 }
 
+// A send of an earlier round that fails late does not stop the current
+// round: each round has its own failure state.
+func TestSender_LateFailureOfEarlierRound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		buf := NewBuffer(nil)
+		fill(buf, 0, 10)
+		srv := &fakeSender{delay: 2 * time.Second, answer: func(call int, _ domain.BatchRequest) error {
+			if call == 1 {
+				time.Sleep(13 * time.Second) // round 1: sent at 10 s, fails at 25 s
+				return fmt.Errorf("%w: 503", errTransient)
+			}
+			return nil
+		}}
+		s := NewSender(buf, srv, 10, 10*time.Second, 2, nil, nil, zap.NewNop())
+		stop := runSender(t, s)
+		defer stop()
+
+		time.Sleep(12 * time.Second)
+		fill(buf, 10, 50) // round 2 at 20 s: 5 batches, 2 s each, until 28 s
+		time.Sleep(17 * time.Second)
+		if n := buf.Len(); n != 10 {
+			t.Errorf("at 29 s %d readings left, want 10 (only round 1's batch)", n)
+		}
+	})
+}
+
 // On shutdown the running sends finish under sendCtx; cancelling it keeps
 // their readings for the file.
 func TestSender_Shutdown(t *testing.T) {
