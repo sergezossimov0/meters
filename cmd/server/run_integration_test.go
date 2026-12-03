@@ -3,16 +3,24 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+
+	"github.com/sergezossimov0/meters/internal/domain"
+	"github.com/sergezossimov0/meters/internal/gateway"
 	"github.com/sergezossimov0/meters/internal/storage/postgres/pgtest"
 )
 
@@ -179,4 +187,93 @@ func TestRun_Postgres(t *testing.T) {
 		t.Errorf("tariffs after restart: %d %s", code, body)
 	}
 	s.stop(t)
+}
+
+// tamper sits between the gateway client and the server: it replaces the
+// gzip body and/or the Content-Encoding of every request, as a broken proxy
+// or a buggy gateway would, and counts the requests.
+type tamper struct {
+	body     []byte // nil: keep the client's body
+	encoding string // "": keep the client's Content-Encoding
+	calls    atomic.Int32
+}
+
+func (tp *tamper) RoundTrip(req *http.Request) (*http.Response, error) {
+	tp.calls.Add(1)
+	r := req.Clone(req.Context())
+	if tp.body != nil {
+		r.Body = io.NopCloser(bytes.NewReader(tp.body))
+		r.ContentLength = int64(len(tp.body))
+	}
+	if tp.encoding != "" {
+		r.Header.Set("Content-Encoding", tp.encoding)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// A body the server cannot unpack (spec п. 6.1, review PR #2 item 8), seen
+// by the real gateway client against the real server: the answer is signed,
+// so the client takes it as the server's word, not as a broken connection.
+// A corrupt gzip is poison (400: dropped, not repeated), an unknown encoding
+// is an unexpected answer (415: kept, not repeated), and a wrong key is
+// still checked first (401). A good batch passes the client's answer check.
+func TestRun_GatewayBodyErrors(t *testing.T) {
+	env := map[string]string{
+		"DATABASE_DSN":   pgtest.DSN(t),
+		"JWT_SECRET":     rand.Text() + rand.Text(),
+		"KEY":            rand.Text(),
+		"ADMIN_LOGIN":    "root",
+		"ADMIN_PASSWORD": rand.Text(),
+		"LOG_LEVEL":      "error",
+	}
+	s := start(t, env)
+	defer s.stop(t)
+	admin := s.login(t, env)
+	code, body := s.do(t, http.MethodPost, "/api/admin/gateways", `{"name":"body-errors"}`, admin)
+	var created struct{ Key string }
+	if err := json.Unmarshal([]byte(body), &created); code != http.StatusCreated || err != nil || created.Key == "" {
+		t.Fatalf("create gateway: %d %s", code, body)
+	}
+
+	n := 0
+	batch := func() domain.BatchRequest {
+		n++
+		return domain.BatchRequest{BatchID: fmt.Sprintf("body-errors-%d", n), Items: []domain.ItemRequest{{
+			DeviceSerial: "BODY-ERRORS-1", Model: "SimWater-1",
+			Readings: []domain.ReadingRequest{{MeasuredAt: time.Now().Add(-time.Hour), Value: "1.000"}},
+		}}}
+	}
+	for _, tt := range []struct {
+		name     string
+		key      string
+		tp       *tamper
+		wantErr  error // nil: success
+		wantText string
+	}{
+		{"good batch", created.Key, &tamper{}, nil, ""},
+		{"corrupt gzip", created.Key, &tamper{body: []byte("not gzip")}, gateway.ErrPoison, "400 invalid gzip body"},
+		{"unknown encoding", created.Key, &tamper{encoding: "br"}, nil, "unexpected answer 415"},
+		{"corrupt gzip, wrong key", "gwk_wrong", &tamper{body: []byte("not gzip")}, gateway.ErrAuth, "401"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := gateway.NewClient(gateway.ClientOptions{
+				BaseURL: s.base, GatewayKey: tt.key, SignKey: []byte(env["KEY"]),
+				Transport: tt.tp, Log: zap.NewNop(),
+			})
+			_, err := c.SendBatch(t.Context(), batch())
+			switch {
+			case tt.wantText == "" && err != nil:
+				t.Fatalf("SendBatch = %v, want success", err)
+			case tt.wantText != "" && (err == nil || !strings.Contains(err.Error(), tt.wantText)):
+				t.Fatalf("SendBatch = %v, want %q", err, tt.wantText)
+			case tt.wantErr != nil && !errors.Is(err, tt.wantErr):
+				t.Errorf("SendBatch = %v, want %v", err, tt.wantErr)
+			}
+			// An unsigned answer would be a transient failure: 4 requests
+			// (1 + 3 repeats) and an error about the signature.
+			if n := tt.tp.calls.Load(); n != 1 {
+				t.Errorf("%d requests, want 1: the answer must not be repeated", n)
+			}
+		})
+	}
 }
