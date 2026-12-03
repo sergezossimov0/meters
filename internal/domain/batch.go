@@ -84,9 +84,10 @@ type ItemReading struct {
 
 // Batch limits.
 const (
-	MaxBatchReadings = 5000 // spec п. 6.1: more is 400
-	// MaxBatchItems bounds items without readings (device_status only):
-	// each may create a pending device.
+	MaxBatchReadings = 5000 // spec п. 6.1: total readings over all items; more is 400
+	// MaxBatchItems caps len(items), with or without readings; more is 400.
+	// Not in the spec (Plan L2): items with device_status only are not
+	// counted by MaxBatchReadings, yet each may create a pending device.
 	MaxBatchItems   = 5000
 	MaxBatchIDLen   = 64
 	MaxSerialLen    = 64
