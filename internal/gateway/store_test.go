@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func testState() State {
@@ -233,4 +236,42 @@ func TestSaver_RunWithoutInterval(t *testing.T) {
 			t.Error("Run did not stop")
 		}
 	})
+}
+
+// A directory that cannot be flushed: Save reports ErrNotDurable, the new
+// file is in place and no temporary file stays; Saver counts it as saved
+// and warns once, not at every save.
+func TestSave_DirectoryNotFlushed(t *testing.T) {
+	orig := syncDir
+	syncDir = func(string) error { return errors.New("sync: invalid argument") }
+	t.Cleanup(func() { syncDir = orig })
+
+	path := filepath.Join(t.TempDir(), "buffer.json")
+	want := testState()
+	err := Save(path, want)
+	if !errors.Is(err, ErrNotDurable) {
+		t.Fatalf("Save = %v, want ErrNotDurable", err)
+	}
+	if got, ok, lerr := Load(path); !ok || lerr != nil || len(got.Readings) != len(want.Readings) {
+		t.Fatalf("Load after ErrNotDurable = %v, %v: the new file must be in place", ok, lerr)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
+		t.Errorf("directory holds %v: no temporary files may stay", entries)
+	}
+
+	core, logs := observer.New(zapcore.DebugLevel)
+	src, buf := newTestSource(t)
+	s := NewSaver(path, 0, src, zap.New(core))
+	for i := range 3 {
+		buf.Add(rdg("X", i, int64(i)))
+		if err := s.Save(); err != nil {
+			t.Fatalf("save %d: %v, want it counted as saved", i, err)
+		}
+	}
+	if n := logs.FilterLevelExact(zapcore.WarnLevel).Len(); n != 1 {
+		t.Errorf("%d warnings for 3 saves, want 1", n)
+	}
+	if st, _, _ := Load(path); len(st.Readings) != 3 {
+		t.Errorf("file holds %d readings, want 3", len(st.Readings))
+	}
 }

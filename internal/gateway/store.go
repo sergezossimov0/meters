@@ -28,9 +28,34 @@ type State struct {
 	Readings  []Reading     `json:"readings"`
 }
 
+// ErrNotDurable: Save replaced the file, but could not flush the directory,
+// so the rename itself may not survive a power loss or an OS crash. The new
+// file is complete and is what a restart after a process crash reads.
+var ErrNotDurable = errors.New("buffer file replaced, but the directory was not flushed")
+
+// syncDir flushes a directory, making a rename in it durable. A variable so
+// tests can make it fail.
+var syncDir = func(dir string) error {
+	d, err := os.Open(filepath.Clean(dir))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	return d.Sync()
+}
+
 // Save writes s to path atomically: into a temporary file in the same
-// directory, flushed to disk, then renamed over path. A crash at any moment
-// leaves either the old file or the new one, never a torn one.
+// directory, flushed to disk, then renamed over path.
+//
+// What it guarantees:
+//   - any error: path holds either the old file or the new one, complete,
+//     never a torn one; with an error other than ErrNotDurable it is the
+//     old one, and no temporary file stays;
+//   - nil: path holds s, and the file and its rename are on disk — they
+//     survive a power loss;
+//   - ErrNotDurable: path holds s and survives a process crash, but after a
+//     power loss or an OS crash the old file may come back (not every
+//     system can flush a directory).
 func Save(path string, s State) (err error) {
 	s.Format = stateFormat
 	body, err := json.Marshal(s)
@@ -42,8 +67,9 @@ func Save(path string, s State) (err error) {
 	if err != nil {
 		return fmt.Errorf("save buffer: %w", err)
 	}
+	renamed := false
 	defer func() {
-		if err != nil {
+		if err != nil && !renamed {
 			_ = tmp.Close()
 			_ = os.Remove(tmp.Name())
 		}
@@ -60,10 +86,11 @@ func Save(path string, s State) (err error) {
 	if err = os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("save buffer: %w", err)
 	}
-	// Make the rename itself durable; not every system can sync a directory.
-	if d, derr := os.Open(filepath.Clean(dir)); derr == nil {
-		_ = d.Sync()
-		_ = d.Close()
+	renamed = true
+	// Make the rename itself durable. The file is already in place, so a
+	// failure here is reported apart (ErrNotDurable), not as a failed save.
+	if derr := syncDir(dir); derr != nil {
+		return fmt.Errorf("%w: %w", ErrNotDurable, derr)
 	}
 	return nil
 }
@@ -141,9 +168,10 @@ type Saver struct {
 	src      *Source
 	log      *zap.Logger
 
-	mu      sync.Mutex // one write at a time, snapshots in order
-	saved   bool
-	version uint64
+	mu         sync.Mutex // one write at a time, snapshots in order
+	saved      bool
+	version    uint64
+	warnedSync bool // ErrNotDurable was logged as a warning once
 }
 
 // NewSaver returns a saver of src to path.
@@ -161,7 +189,17 @@ func (s *Saver) Save() error {
 	if s.saved && version == s.version {
 		return nil
 	}
-	if err := Save(s.path, state); err != nil {
+	switch err := Save(s.path, state); {
+	case errors.Is(err, ErrNotDurable):
+		// The file is in place: count it as saved. Warn once, the system
+		// will not learn to flush directories (with -i 0 this is every change).
+		if !s.warnedSync {
+			s.warnedSync = true
+			s.log.Warn("buffer file may not survive a power loss", zap.String("file", s.path), zap.Error(err))
+		} else {
+			s.log.Debug("buffer directory not flushed", zap.Error(err))
+		}
+	case err != nil:
 		return err
 	}
 	s.saved, s.version = true, version
