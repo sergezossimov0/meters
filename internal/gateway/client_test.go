@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -60,7 +61,7 @@ func (f *fakeServer) RoundTrip(req *http.Request) (*http.Response, error) {
 	f.bodies = append(f.bodies, body)
 	f.headers = append(f.headers, req.Header.Clone())
 
-	r := reply{code: http.StatusOK, body: `{"accepted":0,"duplicates":0,"rejected":[]}`}
+	r := reply{code: http.StatusOK, body: acceptAll(body)}
 	if len(f.script) > 0 {
 		r, f.script = f.script[0], f.script[1:]
 	}
@@ -82,6 +83,20 @@ func (f *fakeServer) RoundTrip(req *http.Request) (*http.Response, error) {
 	_ = zw.Close()
 	h.Set("Content-Encoding", "gzip")
 	return &http.Response{StatusCode: r.code, Header: h, Body: io.NopCloser(&zbuf), Request: req}, nil
+}
+
+// acceptAll is a correct answer to a batch: every reading accepted. Other
+// requests (heartbeats) get {"applied":true}.
+func acceptAll(body []byte) string {
+	var req domain.BatchRequest
+	if json.Unmarshal(body, &req) != nil || req.BatchID == "" {
+		return `{"applied":true}`
+	}
+	n := 0
+	for _, it := range req.Items {
+		n += len(it.Readings)
+	}
+	return fmt.Sprintf(`{"accepted":%d,"duplicates":0,"rejected":[]}`, n)
 }
 
 func newFake(t *testing.T, key []byte, script ...reply) *fakeServer {
@@ -220,12 +235,49 @@ func TestClient_BadAnswers(t *testing.T) {
 	// A too long answer is a transport failure.
 	long := `{"error":"` + strings.Repeat("x", maxAnswerBytes) + `"}`
 	synctest.Test(t, func(t *testing.T) {
-		srv := newFake(t, nil, reply{code: 200, body: long}, reply{code: 200, body: `{}`})
+		srv := newFake(t, nil, reply{code: 200, body: long}, reply{code: 200, body: `{"accepted":1,"duplicates":0,"rejected":[]}`})
 		c := NewClient(ClientOptions{BaseURL: "http://s", GatewayKey: "k", SignKey: nil, Transport: srv, Log: zap.NewNop()})
 		if _, err := c.SendBatch(t.Context(), testBatch()); err != nil || len(srv.calls) != 2 {
 			t.Errorf("err = %v after %d calls; want a retry", err, len(srv.calls))
 		}
 	})
+}
+
+// A 200 must account for every reading sent; otherwise it is an error, not
+// repeated (the server would replay the same answer), and the readings stay.
+func TestClient_AnswerMustAccountForEveryReading(t *testing.T) {
+	batch := domain.BatchRequest{BatchID: "b-2", Items: []domain.ItemRequest{
+		{DeviceSerial: "A", Model: "M", Readings: []domain.ReadingRequest{{MeasuredAt: t0, Value: "1"}, {MeasuredAt: t0.Add(time.Hour), Value: "2"}}},
+		{DeviceSerial: "B", Model: "M", Readings: []domain.ReadingRequest{{MeasuredAt: t0, Value: "3"}}},
+	}}
+	tests := []struct {
+		name, body string
+		ok         bool
+	}{
+		{"all accepted", `{"accepted":3,"duplicates":0,"rejected":[]}`, true},
+		{"mixed", `{"accepted":1,"duplicates":1,"rejected":[{"device_serial":"A","index":1,"reason":"too_old"}]}`, true},
+		{"status rejection is not a reading", `{"accepted":3,"duplicates":0,"rejected":[{"device_serial":"B","index":-1,"reason":"invalid_status"}]}`, true},
+		{"empty object", `{}`, false},
+		{"no rejected list", `{"accepted":3,"duplicates":0}`, false},
+		{"too few", `{"accepted":2,"duplicates":0,"rejected":[]}`, false},
+		{"too many", `{"accepted":3,"duplicates":1,"rejected":[]}`, false},
+		{"negative", `{"accepted":4,"duplicates":-1,"rejected":[]}`, false},
+		{"unknown device", `{"accepted":2,"duplicates":0,"rejected":[{"device_serial":"C","index":0,"reason":"too_old"}]}`, false},
+		{"index out of range", `{"accepted":2,"duplicates":0,"rejected":[{"device_serial":"B","index":1,"reason":"too_old"}]}`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newFake(t, signKey, reply{code: 200, body: tt.body})
+			c := NewClient(ClientOptions{BaseURL: "http://s", GatewayKey: "k", SignKey: signKey, Transport: srv, Log: zap.NewNop()})
+			_, err := c.SendBatch(t.Context(), batch)
+			if (err == nil) != tt.ok {
+				t.Errorf("err = %v, want ok = %v", err, tt.ok)
+			}
+			if err != nil && (errors.Is(err, errTransient) || errors.Is(err, ErrPoison) || len(srv.calls) != 1) {
+				t.Errorf("err = %v after %d calls: must be kept, not repeated", err, len(srv.calls))
+			}
+		})
+	}
 }
 
 // A cancelled context stops the repeats at once.

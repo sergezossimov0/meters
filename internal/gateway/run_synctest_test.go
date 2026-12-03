@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"compress/gzip"
 	"context"
 	"io"
 	"net/http"
@@ -80,10 +81,15 @@ func (hungServer) RoundTrip(req *http.Request) (*http.Response, error) {
 type okServer struct{}
 
 func (okServer) RoundTrip(req *http.Request) (*http.Response, error) {
-	body := `{"applied":true}`
-	if strings.HasSuffix(req.URL.Path, "/readings") {
-		body = `{"accepted":0,"duplicates":0,"rejected":[]}`
+	zr, err := gzip.NewReader(req.Body)
+	if err != nil {
+		return nil, err
 	}
+	sent, err := io.ReadAll(zr)
+	if err != nil {
+		return nil, err
+	}
+	body := acceptAll(sent)
 	return &http.Response{StatusCode: http.StatusOK, Request: req,
 		Header: http.Header{"Content-Type": {"application/json"}},
 		Body:   io.NopCloser(strings.NewReader(body))}, nil

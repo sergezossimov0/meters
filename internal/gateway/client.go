@@ -88,11 +88,52 @@ func NewClient(o ClientOptions) *Client {
 	}
 }
 
-// SendBatch posts a batch of readings and returns the server's answer.
+// SendBatch posts a batch of readings and returns the server's answer. An
+// answer that does not account for every reading sent is an error: the
+// readings stay in the buffer (a resend is safe, the server counts what it
+// already has as duplicates).
 func (c *Client) SendBatch(ctx context.Context, req domain.BatchRequest) (domain.BatchResult, error) {
 	var res domain.BatchResult
-	err := c.post(ctx, "/gateway/v1/readings", req, &res)
-	return res, err
+	if err := c.post(ctx, "/gateway/v1/readings", req, &res); err != nil {
+		return domain.BatchResult{}, err
+	}
+	if err := checkResult(req, res); err != nil {
+		return domain.BatchResult{}, fmt.Errorf("unexpected answer: %w", err)
+	}
+	return res, nil
+}
+
+// checkResult checks that every reading of req is in exactly one part of
+// res (spec п. 6.1): accepted, duplicates or a rejection with its index.
+// A rejected device_status (domain.StatusIndex) is not a reading.
+func checkResult(req domain.BatchRequest, res domain.BatchResult) error {
+	if res.Rejected == nil {
+		return errors.New(`no "rejected" list`)
+	}
+	sent := make(map[string]int, len(req.Items)) // serial -> readings sent
+	total := 0
+	for _, it := range req.Items {
+		sent[it.DeviceSerial] += len(it.Readings)
+		total += len(it.Readings)
+	}
+	rejected := 0
+	for _, r := range res.Rejected {
+		n, ok := sent[r.DeviceSerial]
+		switch {
+		case !ok:
+			return fmt.Errorf("rejection of device %q not in the batch", r.DeviceSerial)
+		case r.Index == domain.StatusIndex:
+		case r.Index < 0 || r.Index >= n:
+			return fmt.Errorf("rejection of %q reading %d: out of range", r.DeviceSerial, r.Index)
+		default:
+			rejected++
+		}
+	}
+	if res.Accepted < 0 || res.Duplicates < 0 || res.Accepted+res.Duplicates+rejected != total {
+		return fmt.Errorf("%d accepted + %d duplicates + %d rejected readings, %d sent",
+			res.Accepted, res.Duplicates, rejected, total)
+	}
+	return nil
 }
 
 // SendHeartbeat posts a snapshot; applied is false when the server already
