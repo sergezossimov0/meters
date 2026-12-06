@@ -255,7 +255,7 @@ func TestClient_BadAnswers(t *testing.T) {
 func TestClient_AnswerMustAccountForEveryReading(t *testing.T) {
 	batch := domain.BatchRequest{BatchID: "b-2", Items: []domain.ItemRequest{
 		{DeviceSerial: "A", Model: "M", Readings: []domain.ReadingRequest{{MeasuredAt: t0, Value: "1"}, {MeasuredAt: t0.Add(time.Hour), Value: "2"}}},
-		{DeviceSerial: "B", Model: "M", Readings: []domain.ReadingRequest{{MeasuredAt: t0, Value: "3"}}},
+		{DeviceSerial: "B", Model: "M", DeviceStatus: &domain.DeviceState{}, Readings: []domain.ReadingRequest{{MeasuredAt: t0, Value: "3"}}},
 	}}
 	tests := []struct {
 		name, body string
@@ -271,6 +271,10 @@ func TestClient_AnswerMustAccountForEveryReading(t *testing.T) {
 		{"negative", `{"accepted":4,"duplicates":-1,"rejected":[]}`, false},
 		{"unknown device", `{"accepted":2,"duplicates":0,"rejected":[{"device_serial":"C","index":0,"reason":"too_old"}]}`, false},
 		{"index out of range", `{"accepted":2,"duplicates":0,"rejected":[{"device_serial":"B","index":1,"reason":"too_old"}]}`, false},
+		// The sum is right, but B[0] is in no part: A[0] is counted twice.
+		{"reading rejected twice", `{"accepted":1,"duplicates":0,"rejected":[{"device_serial":"A","index":0,"reason":"too_old"},{"device_serial":"A","index":0,"reason":"too_old"}]}`, false},
+		{"status rejection without status", `{"accepted":3,"duplicates":0,"rejected":[{"device_serial":"A","index":-1,"reason":"invalid_status"}]}`, false},
+		{"status rejected twice", `{"accepted":3,"duplicates":0,"rejected":[{"device_serial":"B","index":-1,"reason":"invalid_status"},{"device_serial":"B","index":-1,"reason":"invalid_status"}]}`, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -285,6 +289,45 @@ func TestClient_AnswerMustAccountForEveryReading(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A device may fill several items, and a rejection's index is within its
+// item: (device, index) repeats as often as the device's items have it.
+func TestClient_RepeatedDeviceInBatch(t *testing.T) {
+	st := &domain.DeviceState{}
+	batch := domain.BatchRequest{BatchID: "b-3", Items: []domain.ItemRequest{
+		{DeviceSerial: "A", Model: "M", DeviceStatus: st, Readings: []domain.ReadingRequest{{MeasuredAt: t0, Value: "1"}, {MeasuredAt: t0.Add(time.Hour), Value: "2"}}},
+		{DeviceSerial: "A", Model: "M", DeviceStatus: st, Readings: []domain.ReadingRequest{{MeasuredAt: t0.Add(2 * time.Hour), Value: "3"}}},
+	}}
+	tests := []struct {
+		name, body string
+		ok         bool
+	}{
+		{"index 0 of both items", `{"accepted":1,"duplicates":0,"rejected":[{"device_serial":"A","index":0,"reason":"too_old"},{"device_serial":"A","index":0,"reason":"too_old"}]}`, true},
+		{"status of both items", `{"accepted":3,"duplicates":0,"rejected":[{"device_serial":"A","index":-1,"reason":"invalid_status"},{"device_serial":"A","index":-1,"reason":"invalid_status"}]}`, true},
+		{"index 1 twice, only one item has it", `{"accepted":1,"duplicates":0,"rejected":[{"device_serial":"A","index":1,"reason":"too_old"},{"device_serial":"A","index":1,"reason":"too_old"}]}`, false},
+		{"index 0 three times", `{"accepted":0,"duplicates":0,"rejected":[{"device_serial":"A","index":0,"reason":"too_old"},{"device_serial":"A","index":0,"reason":"too_old"},{"device_serial":"A","index":0,"reason":"too_old"}]}`, false},
+		{"status three times", `{"accepted":3,"duplicates":0,"rejected":[{"device_serial":"A","index":-1,"reason":"invalid_status"},{"device_serial":"A","index":-1,"reason":"invalid_status"},{"device_serial":"A","index":-1,"reason":"invalid_status"}]}`, false},
+		// 3 readings of A in all, but no item has index 2.
+		{"index past its item", `{"accepted":2,"duplicates":0,"rejected":[{"device_serial":"A","index":2,"reason":"too_old"}]}`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkResult(batch, decodeResult(t, tt.body))
+			if (err == nil) != tt.ok {
+				t.Errorf("err = %v, want ok = %v", err, tt.ok)
+			}
+		})
+	}
+}
+
+func decodeResult(t *testing.T, body string) domain.BatchResult {
+	t.Helper()
+	var res domain.BatchResult
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatal(err)
+	}
+	return res
 }
 
 // A redirect is not followed: X-Gateway-Key and the batch must not go to

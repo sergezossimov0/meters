@@ -112,26 +112,57 @@ func (c *Client) SendBatch(ctx context.Context, req domain.BatchRequest) (domain
 // checkResult checks that every reading of req is in exactly one part of
 // res (spec п. 6.1): accepted, duplicates or a rejection with its index.
 // A rejected device_status (domain.StatusIndex) is not a reading.
+//
+// A rejection names a reading by device and its index within its item, and
+// a device may fill several items, so (device, index) is unique only up to
+// the number of the device's items that have that index: each rejection
+// takes one such slot, and one more than there are slots means the answer
+// counted a reading twice. The same holds for device_status rejections and
+// the device's items that carry a status.
 func checkResult(req domain.BatchRequest, res domain.BatchResult) error {
 	if res.Rejected == nil {
 		return errors.New(`no "rejected" list`)
 	}
-	sent := make(map[string]int, len(req.Items)) // serial -> readings sent
+	type slots struct {
+		readings []int // index -> items of the device with that reading, then rejections left
+		status   int   // items of the device with device_status, then rejections left
+	}
+	free := make(map[string]*slots, len(req.Items))
 	total := 0
 	for _, it := range req.Items {
-		sent[it.DeviceSerial] += len(it.Readings)
+		s := free[it.DeviceSerial]
+		if s == nil {
+			s = &slots{}
+			free[it.DeviceSerial] = s
+		}
+		for j := range it.Readings {
+			if j == len(s.readings) {
+				s.readings = append(s.readings, 0)
+			}
+			s.readings[j]++
+		}
+		if it.DeviceStatus != nil {
+			s.status++
+		}
 		total += len(it.Readings)
 	}
 	rejected := 0
 	for _, r := range res.Rejected {
-		n, ok := sent[r.DeviceSerial]
+		s, ok := free[r.DeviceSerial]
 		switch {
 		case !ok:
 			return fmt.Errorf("rejection of device %q not in the batch", r.DeviceSerial)
 		case r.Index == domain.StatusIndex:
-		case r.Index < 0 || r.Index >= n:
+			if s.status == 0 {
+				return fmt.Errorf("rejection of %q device_status: not sent or already rejected", r.DeviceSerial)
+			}
+			s.status--
+		case r.Index < 0 || r.Index >= len(s.readings):
 			return fmt.Errorf("rejection of %q reading %d: out of range", r.DeviceSerial, r.Index)
+		case s.readings[r.Index] == 0:
+			return fmt.Errorf("rejection of %q reading %d: already rejected", r.DeviceSerial, r.Index)
 		default:
+			s.readings[r.Index]--
 			rejected++
 		}
 	}
